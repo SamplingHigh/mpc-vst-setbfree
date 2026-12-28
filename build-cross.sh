@@ -39,11 +39,14 @@ sources=(
   src/dsp/b_overdrive/overdrive.c src/dsp/b_reverb/reverb.c
   build/vst2_wrap.c
 )
-"$cc" -O2 -Wall -Wextra -Wno-unused-parameter -fPIC -shared \
-  -fvisibility=hidden -std=gnu11 -DLV2SYNTH -DHAVE_MEMSTREAM \
-  -I"$here/build" -I"$MPC_VST/wrapper" -Isrc/dsp/src -Isrc/dsp/b_overdrive \
-  -Isrc/dsp/b_reverb -Isrc/dsp/b_whirl \
-  "${sources[@]}" -lm -Wl,--no-undefined -o build/setbfree.so
+common=(
+  -O2 -Wall -Wextra -Wno-unused-parameter -fPIC -shared
+  -fvisibility=hidden -std=gnu11 -DLV2SYNTH -DHAVE_MEMSTREAM
+  -I"$here/build" -I"$MPC_VST/wrapper" -Isrc/dsp/src -Isrc/dsp/b_overdrive
+  -Isrc/dsp/b_reverb -Isrc/dsp/b_whirl
+  "${sources[@]}" -lm -Wl,--no-undefined
+)
+"$cc" "${common[@]}" -o build/setbfree.so
 "$strip" build/setbfree.so
 # A shared Zig cache can retain an older params.h from another port using
 # relative -Ibuild. Reject a wrapper that lacks the last skin binding.
@@ -59,3 +62,12 @@ echo "-- highest glibc --"
 arm-linux-gnueabihf-readelf -V build/setbfree.so | \
   grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
 md5sum build/setbfree.so
+
+if [[ -n "${ARM64_ZIG:-}" ]]; then
+  mkdir -p build/aarch64
+  so64=build/aarch64/setbfree.so
+  "$ARM64_ZIG" cc -target aarch64-linux-gnu.2.31 -s "${common[@]}" -pthread -o "$so64"
+  grep -aFq "$last_key" "$so64"
+  readelf -h "$so64" | grep 'Machine:.*AArch64'
+  readelf -W --dyn-syms "$so64" | grep 'GLOBAL.*VSTPluginMain$'
+fi

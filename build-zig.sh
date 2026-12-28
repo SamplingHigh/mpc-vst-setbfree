@@ -18,4 +18,4 @@ exec "$zig" cc -target arm-linux-gnueabihf.2.31 "\$@"
 EOF
 chmod +x "$wrapper"
 
-ARM_CC="$wrapper" exec "$here/build-cross.sh"
+ARM64_ZIG="$zig" ARM_CC="$wrapper" exec "$here/build-cross.sh"

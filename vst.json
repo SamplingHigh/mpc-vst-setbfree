@@ -5,7 +5,8 @@
   "version": 5000,
   "so": "setbfree.so",
   "targets": [
-    "armv7"
+    "armv7",
+    "aarch64"
   ],
   "params": "params.json",
   "layout": "layout.conf",

@@ -30,8 +30,14 @@ Before publishing the draft:
 3. Confirm `tested.json` records the tested device and firmware.
 4. Publish the draft release. Publishing creates tag `v0.5.0`.
 
-The release and catalog target ARMv7 first-generation devices only. Do not
-publish or advertise a Gen2 build without verification on physical hardware.
+The Zig build also produces `build/aarch64/setbfree.so` for Gen2. Check both
+architectures with the porting kit's catalog checker. A QEMU test qualifies
+the Gen2 binary for experimental distribution only. Add a Gen2 device record
+to `tested.json` after testing on physical hardware.
+
+For 0.5.0 the AArch64 zip was added separately to the published tag. The
+original SDK zip is ARMv7 only. To reproduce the Gen2 build from the tag,
+use the build scripts on main with the pinned SDK and the 0.5.0 DSP sources.
 
 ## Reproduce locally
 

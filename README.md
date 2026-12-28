@@ -1,9 +1,10 @@
 # SetBfree Organ for MPC OS
 
 A native VST2 port of the [setBfree](https://github.com/pantherb/setBfree)
-tonewheel organ engine for first-generation Akai MPC standalone devices and
-Force. It runs in MPC's plugin host and has a native touchscreen skin. Version 0.5.0
-targets ARMv7 devices including Force.
+tonewheel organ engine for standalone Akai MPC devices and Force.
+It runs in MPC's plugin host and has a native touchscreen skin.
+Version 0.5.0 runs on Force (ARMv7) and includes an experimental Gen2
+build (AArch64) tested under QEMU. Physical Gen2 testing is pending.
 
 ![SetBfree Organ running on Akai Force](docs/images/setbfree-organ.png)
 
@@ -91,6 +92,11 @@ SETTINGS page and are intended for sound setup rather than performance moves.
 Download the package for the device from the GitHub release and follow its
 included `INSTALL.md`:
 
+- [`SetBfree-Organ-0.5.0-mpc-aarch64.zip`](https://github.com/SamplingHigh/mpc-vst-setbfree/releases/download/v0.5.0/SetBfree-Organ-0.5.0-mpc-aarch64.zip):
+  experimental **Gen2** build for MPC OS 3.x. Follow the enclosed `INSTALL.md`.
+  The ARM64 host test under QEMU covers MIDI, audio rendering, registration
+  recall and wavetable navigation. Touch, Q-Links and real-time performance
+  still need a physical Gen2 check.
 - `SetBfree-Organ-0.5.0-mpc-armv7.zip`: scripted installer for Force and
   first-generation MPCs;
 - `SetBfree-Organ-0.5.0-mpc-sdk.zip`: MPC OS 3.10.1 folder format for Force
@@ -100,9 +106,8 @@ included `INSTALL.md`:
 The SDK-format package needs no root access on MPC OS 3.10.1. The scripted
 ARMv7 installer also supports the earlier `Synths` layout and restarts the MPC
 application. Release 0.5.0 preserves the plugin UID and the existing parameter
-indices. New controls are appended. Back up projects before upgrading. Gen2 is not a
-supported release target because no build has been verified on physical Gen2
-hardware.
+indices. New controls are appended. Back up projects before upgrading.
+The original 0.5.0 SDK zip contains the 32-bit plugin only.
 
 ## Build and test
 
