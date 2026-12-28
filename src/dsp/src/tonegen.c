@@ -33,6 +33,11 @@
 
 #include "global_inst.h"
 #include "main.h"
+#ifdef _WIN32
+#include "custom_wavetables.h"
+#else
+#define SETBFREE_CUSTOM_WAVE_BANK_COUNT 0
+#endif
 
 /* These are assertion support macros. */
 /* In range? : A <= V < B  */
@@ -462,6 +467,154 @@ appendListElement (ListElement** pple, ListElement* lep)
  * before calling initToneGenerator() to have effect and is thus the
  * target for startup configuration values.
  */
+#ifndef _WIN32
+/* Chase control targets on the audio clock, then interpolate the two ends of
+ * each block at sample resolution. Work scales with sounding wheels, not the
+ * total length of every wheel's loop. */
+static void prepare_live_wave(struct b_tonegen* t) {
+    const float chase = 1.0f - expf(-BUFFER_SIZE_SAMPLES / (0.020f * SampleRateD));
+    t->previousMix = t->fundamentalMix;
+    t->fundamentalMix += chase * (t->fundamentalMixTarget - t->fundamentalMix);
+    for (int h = 0; h < 5; ++h) {
+        t->previousHarmonics[h] = t->waveHarmonicsCurrent[h];
+        t->waveHarmonicsCurrent[h] += chase *
+            (t->waveHarmonicsTarget[h] - t->waveHarmonicsCurrent[h]);
+        t->previousWaveHarmonicCos[h] = t->waveHarmonicCosCurrent[h];
+        t->previousWaveHarmonicSin[h] = t->waveHarmonicSinCurrent[h];
+        t->waveHarmonicCosCurrent[h] += chase *
+            (t->waveHarmonicCosTarget[h] - t->waveHarmonicCosCurrent[h]);
+        t->waveHarmonicSinCurrent[h] += chase *
+            (t->waveHarmonicSinTarget[h] - t->waveHarmonicSinCurrent[h]);
+    }
+    for (int k = 0; k < 2048; ++k) {
+        t->externalPrevious[k] = t->externalFundamentalWave[k];
+        t->externalFundamentalWave[k] += chase *
+            (t->externalTarget[k] - t->externalFundamentalWave[k]);
+    }
+}
+
+static void render_live_wheel(struct b_tonegen* t, struct _oscillator* osp) {
+    double oldSum = 0, newSum = 0;
+    for (int h = 0; h < MAX_PARTIALS; ++h) {
+        double oldMix = h == 0 ? 1.0 : t->previousMix;
+        double newMix = h == 0 ? 1.0 : t->fundamentalMix;
+        double oldSin = h < 5 ? (h == 0 ? 1.0 : (1.0 - oldMix) +
+            oldMix * t->previousWaveHarmonicSin[h]) : 0;
+        double oldCos = h < 5 ? (h == 0 ? 0.0 : oldMix *
+            t->previousWaveHarmonicCos[h]) : 0;
+        double newSin = h < 5 ? (h == 0 ? 1.0 : (1.0 - newMix) +
+            newMix * t->waveHarmonicSinCurrent[h]) : 0;
+        double newCos = h < 5 ? (h == 0 ? 0.0 : newMix *
+            t->waveHarmonicCosCurrent[h]) : 0;
+        double oldComponent = hypot(oldCos, oldSin);
+        double newComponent = hypot(newCos, newSin);
+        oldSum += fabs(osp->fixedHarmonics[h]) +
+            (h < 5 ? fabs(t->previousHarmonics[h] * oldComponent) : 0);
+        newSum += fabs(osp->fixedHarmonics[h]) +
+            (h < 5 ? fabs(t->waveHarmonicsCurrent[h] * newComponent) : 0);
+    }
+    float oldGain = oldSum > 1e-12 ? osp->attenuation / oldSum : 0;
+    float newGain = newSum > 1e-12 ? osp->attenuation / newSum : 0;
+    float coefficients[5], delta[5];
+    float cosCoefficients[5], cosDelta[5];
+    for (int h = 0; h < 5; ++h) {
+        float oldMix = h == 0 ? 1.0f : t->previousMix;
+        float newMix = h == 0 ? 1.0f : t->fundamentalMix;
+        float oldSin = h == 0 ? 1.0f : (1.0f - oldMix) + oldMix *
+            t->previousWaveHarmonicSin[h];
+        float oldCos = h == 0 ? 0.0f : oldMix * t->previousWaveHarmonicCos[h];
+        float newSin = h == 0 ? 1.0f : (1.0f - newMix) + newMix *
+            t->waveHarmonicSinCurrent[h];
+        float newCos = h == 0 ? 0.0f : newMix * t->waveHarmonicCosCurrent[h];
+        coefficients[h] = (float)(t->previousHarmonics[h] * oldSin * oldGain);
+        delta[h] = (float)((t->waveHarmonicsCurrent[h] *
+            newSin * newGain - coefficients[h]) /
+            BUFFER_SIZE_SAMPLES);
+        cosCoefficients[h] = (float)(t->previousHarmonics[h] * oldCos * oldGain);
+        cosDelta[h] = (float)((t->waveHarmonicsCurrent[h] * newCos * newGain -
+            cosCoefficients[h]) /
+            BUFFER_SIZE_SAMPLES);
+    }
+    float gain = oldGain, gainStep = (newGain-oldGain) / BUFFER_SIZE_SAMPLES;
+    float mix = t->previousMix;
+    float mixStep = (t->fundamentalMix-mix) / BUFFER_SIZE_SAMPLES;
+    float blend = 0, blendStep = 1.0f / BUFFER_SIZE_SAMPLES;
+    double phase = osp->cyclePhase;
+    double phaseStep = osp->frequency * 2048 / SampleRateD;
+    size_t pos = osp->pos == osp->lengthSamples ? 0 : osp->pos;
+    for (int j = 0; j < BUFFER_SIZE_SAMPLES; ++j) {
+        int a = (int)phase, b = (a+1) & 2047;
+        float frac = phase-a;
+        float old = t->externalPrevious[a] +
+            frac*(t->externalPrevious[b]-t->externalPrevious[a]);
+        float next = t->externalFundamentalWave[a] +
+            frac*(t->externalFundamentalWave[b]-t->externalFundamentalWave[a]);
+        float sine = osp->harmonicWave[0][pos];
+        float base = sine + mix*(old + blend*(next-old) - sine);
+        float y = osp->fixedWave[pos]*gain + coefficients[0]*base;
+        for (int h = 1; h < 5; ++h)
+            y += coefficients[h] * osp->harmonicWave[h][pos] +
+                cosCoefficients[h] * osp->harmonicCosWave[h][pos];
+        osp->wave[pos] = y;
+        for (int h = 0; h < 5; ++h) coefficients[h] += delta[h];
+        for (int h = 0; h < 5; ++h) cosCoefficients[h] += cosDelta[h];
+        gain += gainStep;
+        mix += mixStep;
+        blend += blendStep;
+        phase += phaseStep;
+        if (phase >= 2048) phase -= 2048;
+        if (++pos == osp->lengthSamples) pos = 0;
+    }
+    osp->cyclePhase = phase;
+}
+#endif
+
+/* Measure the first five Fourier components of a single-cycle developer
+ * waveform. The result is normalized to the fundamental and keeps both
+ * quadratures, so H2-H5 reproduce the source wave's phase as well as its
+ * spectral balance. A pure sine therefore has no inherited H2-H5 content. */
+static void measureWaveHarmonicProfile(const float* samples, int length,
+                                       float cosProfile[5], float sinProfile[5]) {
+    cosProfile[0] = 0.0f;
+    sinProfile[0] = 1.0f;
+    for (int h = 1; h < 5; ++h) {
+        cosProfile[h] = 0.0f;
+        sinProfile[h] = 0.0f;
+    }
+    if (!samples || length < 2) return;
+
+    double real[5] = {0}, imag[5] = {0};
+    for (int h = 1; h <= 5; ++h) {
+        double re = 0.0, im = 0.0;
+        double step = 2.0 * M_PI * (double)h / (double)length;
+        double stepCos = cos(step), stepSin = sin(step);
+        double phaseCos = 1.0, phaseSin = 0.0;
+        for (int n = 0; n < length; ++n) {
+            double x = samples[n];
+            re += x * phaseCos;
+            im += x * phaseSin;
+            double nextCos = phaseCos * stepCos - phaseSin * stepSin;
+            phaseSin = phaseSin * stepCos + phaseCos * stepSin;
+            phaseCos = nextCos;
+        }
+        real[h - 1] = 2.0 * re / (double)length;
+        imag[h - 1] = 2.0 * im / (double)length;
+    }
+    double fundamental = hypot(real[0], imag[0]);
+    if (fundamental < 1e-6) return;
+    for (int h = 1; h < 5; ++h) {
+        double c = real[h] / fundamental;
+        double s = imag[h] / fundamental;
+        double magnitude = hypot(c, s);
+        if (magnitude > 4.0) {
+            c *= 4.0 / magnitude;
+            s *= 4.0 / magnitude;
+        }
+        cosProfile[h] = (float)c;
+        sinProfile[h] = (float)s;
+    }
+}
+
 void
 setToneGeneratorModel (struct b_tonegen* t, int variant)
 {
@@ -1383,6 +1536,91 @@ writeSamples (float* buf,
 	} /* for */
 }
 
+static void
+composeOscillatorWave (struct b_tonegen* t, struct _oscillator* osp);
+
+static double
+clampWaveShape (double shape);
+
+static void
+writeRawWave (float* buf,
+              size_t lengthSamples,
+              const double coefficients[MAX_PARTIALS],
+              double f1Hz)
+{
+	const double fullCircle = 2.0 * M_PI;
+	for (size_t i = 0; i < lengthSamples; ++i) {
+		double s = 0.0;
+		for (int h = 0; h < MAX_PARTIALS; ++h) {
+			double frequency = f1Hz * (double)(h + 1);
+			if ((SampleRateD * 0.5) <= frequency) continue;
+			s += coefficients[h] *
+			     sin (remainder ((frequency * fullCircle * (double)i) / SampleRateD,
+			                    fullCircle));
+		}
+		buf[i] = (float)s;
+	}
+}
+
+static void
+composeOscillatorWave (struct b_tonegen* t, struct _oscillator* osp)
+{
+	double coefficients[MAX_PARTIALS];
+	double sum = 0.0;
+	double shape = clampWaveShape (t->waveShapeCurrent);
+
+	for (int h = 0; h < MAX_PARTIALS; ++h)
+		coefficients[h] = osp->fixedHarmonics[h];
+	coefficients[0] += t->waveHarmonicsCurrent[0];
+	for (int h = 1; h < 5; ++h) {
+		float sinComponent = (1.0f - t->fundamentalMix) +
+			t->fundamentalMix * t->waveHarmonicSinCurrent[h];
+		float cosComponent = t->fundamentalMix * t->waveHarmonicCosCurrent[h];
+		coefficients[h] += t->waveHarmonicsCurrent[h] *
+			hypotf(sinComponent, cosComponent);
+	}
+	if (shape > 0.0) {
+		for (int harmonic = 2; harmonic <= MAX_PARTIALS; ++harmonic) {
+			double sign = (harmonic & 1) ? 1.0 : -1.0;
+			coefficients[harmonic - 1] += shape * sign / (double)harmonic;
+		}
+	} else if (shape < 0.0) {
+		double amount = -shape;
+		for (int harmonic = 3; harmonic < MAX_PARTIALS; harmonic += 2)
+			coefficients[harmonic - 1] += amount / (double)harmonic;
+	}
+	for (int h = 0; h < MAX_PARTIALS; ++h)
+		sum += fabs (coefficients[h]);
+	if (sum < 1e-12) {
+		memset (osp->wave, 0, osp->lengthSamples * sizeof (float));
+		return;
+	}
+
+	for (size_t sample = 0; sample < osp->lengthSamples; ++sample) {
+		double value = osp->fixedWave[sample];
+		float sine = osp->harmonicWave[0][sample];
+		float base = sine;
+		if (t->fundamentalWaveBank != -1 || t->fundamentalWaveOctave != 0)
+			base += t->fundamentalMix * (osp->fundamentalWave[sample] - sine);
+		value += t->waveHarmonicsCurrent[0] *
+			base;
+		for (int h = 1; h < 5; ++h)
+		{
+			float sinComponent = (1.0f - t->fundamentalMix) +
+				t->fundamentalMix * t->waveHarmonicSinCurrent[h];
+			float cosComponent = t->fundamentalMix * t->waveHarmonicCosCurrent[h];
+			value += t->waveHarmonicsCurrent[h] *
+				(sinComponent * osp->harmonicWave[h][sample] +
+				 cosComponent * osp->harmonicCosWave[h][sample]);
+		}
+		if (shape > 0.0)
+			value += shape * osp->shapeSawWave[sample];
+		else if (shape < 0.0)
+			value += (-shape) * osp->shapePulseWave[sample];
+		osp->wave[sample] = (float)(osp->attenuation * value / sum);
+	}
+}
+
 /**
  * This routine initializes the oscillators.
  *
@@ -1394,6 +1632,7 @@ writeSamples (float* buf,
  *
  * @param precision  The loop precision value. See function fitWave().
  */
+
 static void
 initOscillators (struct b_tonegen* t, int variant, double precision)
 {
@@ -1426,6 +1665,28 @@ initOscillators (struct b_tonegen* t, int variant, double precision)
 		default:
 			assert (0);
 	} /* switch variant */
+
+	for (int h = 0; h < 5; ++h)
+		t->waveHarmonicsCurrent[h] = t->waveHarmonicsTarget[h] = t->wheel_Harmonics[h];
+	for (int h = 0; h < 5; ++h)
+		t->waveHarmonicCosCurrent[h] = t->waveHarmonicCosTarget[h] = 0.0f;
+	for (int h = 0; h < 5; ++h)
+		t->waveHarmonicSinCurrent[h] = t->waveHarmonicSinTarget[h] =
+			(h == 0 ? 1.0f : 0.0f);
+	t->waveShapeCurrent = t->waveShapeTarget = 0.0;
+	t->fundamentalWaveBank = -1;
+	t->fundamentalMix = t->fundamentalMixTarget = 1.0f;
+	t->fundamentalWaveOctave = 0;
+#ifndef _WIN32
+	for (int k = 0; k < 2048; ++k)
+		t->externalFundamentalWave[k] = t->externalTarget[k] =
+			t->externalPrevious[k] = sin(2.0 * M_PI * k / 2048);
+	t->externalFundamentalWaveLength = 2048;
+	for (int h = 0; h < 5; ++h) {
+		t->previousWaveHarmonicCos[h] = t->waveHarmonicCosCurrent[h];
+		t->previousWaveHarmonicSin[h] = t->waveHarmonicSinCurrent[h];
+	}
+#endif
 
 	/*
    * Apply equalisation curve. This sets the attenuation field in the
@@ -1530,6 +1791,18 @@ initOscillators (struct b_tonegen* t, int variant, double precision)
 			         wszb);
 			exit (1);
 		}
+		for (j = 0; j < 5; ++j)
+			osp->harmonicWave[j] = (float*)malloc (wszb);
+		for (j = 0; j < 5; ++j)
+			osp->harmonicCosWave[j] = (float*)malloc (wszb);
+		osp->fundamentalWave = (float*)malloc (wszb);
+		osp->fixedWave = (float*)malloc (wszb);
+		osp->shapeSawWave = (float*)malloc (wszb);
+		osp->shapePulseWave = (float*)malloc (wszb);
+		for (j = 0; j < 5; ++j)
+			if (!osp->harmonicWave[j] || !osp->harmonicCosWave[j]) exit (1);
+		if (!osp->fundamentalWave || !osp->fixedWave || !osp->shapeSawWave || !osp->shapePulseWave)
+			exit (1);
 
 		/*
      * Make a note of the number of samples.
@@ -1563,16 +1836,291 @@ initOscillators (struct b_tonegen* t, int variant, double precision)
 			}
 		}
 
-		/* Initialize each buffer, multiplying attenuation with taper. */
+		for (j = 0; j < MAX_PARTIALS; ++j) {
+			osp->fixedHarmonics[j] = harmonicsList[j];
+			/* H1 is the phase/inversion control for the fundamental. H2-H5
+			 * are now additive, profile-following controls; leave the native
+			 * wheel spectrum intact and layer those controls on top of it. */
+			if (j == 0) osp->fixedHarmonics[j] -= t->wheel_Harmonics[j];
+		}
 
-		writeSamples (osp->wave,
-		              osp->lengthSamples,
-		              harmonicsList,
-		              (size_t)MAX_PARTIALS,
-		              osp->attenuation,
-		              osp->frequency);
+		for (j = 0; j < 5; ++j) {
+			double coefficients[MAX_PARTIALS] = {0};
+			coefficients[j] = 1.0;
+			writeRawWave (osp->harmonicWave[j], osp->lengthSamples,
+			              coefficients, osp->frequency);
+			for (size_t sample = 0; sample < osp->lengthSamples; ++sample) {
+				double phase = 2.0 * M_PI * osp->frequency * (double)(j + 1) *
+					(double)sample / SampleRateD;
+				osp->harmonicCosWave[j][sample] =
+					osp->frequency * (j + 1) < SampleRateD * 0.5 ? (float)cos(phase) : 0.0f;
+			}
+		}
+		for (size_t sample = 0; sample < osp->lengthSamples; ++sample)
+			osp->fundamentalWave[sample] = osp->harmonicWave[0][sample];
+		writeRawWave (osp->fixedWave, osp->lengthSamples,
+		              osp->fixedHarmonics, osp->frequency);
+		{
+			double coefficients[MAX_PARTIALS] = {0};
+			for (int harmonic = 2; harmonic <= MAX_PARTIALS; ++harmonic)
+				coefficients[harmonic - 1] = (harmonic & 1) ?
+				    1.0 / (double)harmonic : -1.0 / (double)harmonic;
+			writeRawWave (osp->shapeSawWave, osp->lengthSamples,
+			              coefficients, osp->frequency);
+			memset (coefficients, 0, sizeof (coefficients));
+			for (int harmonic = 3; harmonic < MAX_PARTIALS; harmonic += 2)
+				coefficients[harmonic - 1] = 1.0 / (double)harmonic;
+			writeRawWave (osp->shapePulseWave, osp->lengthSamples,
+			              coefficients, osp->frequency);
+		}
+
+		composeOscillatorWave (t, osp);
 
 	} /* for each oscillator struct */
+}
+
+static double
+clampWaveShape (double shape)
+{
+	if (shape < -1.0) return -1.0;
+	if (shape > 1.0) return 1.0;
+	return shape;
+}
+
+static void
+updateWaveTables (struct b_tonegen* t)
+{
+	for (int i = 1; i <= NOF_WHEELS; ++i)
+		if (t->oscillators[i].wave)
+			composeOscillatorWave (t, &(t->oscillators[i]));
+}
+
+static void
+fillFundamentalWave (struct b_tonegen* t, struct _oscillator* osp, int bank)
+{
+	if (!osp || !osp->fundamentalWave) return;
+	double fundamentalFrequency = osp->frequency * pow (2.0, (double)t->fundamentalWaveOctave);
+	if (bank < 0 || bank >= SETBFREE_CUSTOM_WAVE_BANK_COUNT) {
+		if (bank == -2 && t->externalFundamentalWaveLength > 1) {
+			int tableLength = t->externalFundamentalWaveLength;
+			/* Bounded phase accumulator keeps floor, division and modulo
+			 * out of the scan's inner loop on ARMv7. */
+			double step = fundamentalFrequency * tableLength / SampleRateD;
+			step -= floor (step / tableLength) * tableLength;
+			double index = 0.0;
+			for (size_t sample = 0; sample < osp->lengthSamples; ++sample) {
+				int i0 = (int)index;
+				int i1 = i0 + 1 == tableLength ? 0 : i0 + 1;
+				float frac = (float)(index - i0);
+				float a = t->externalFundamentalWave[i0];
+				float b = t->externalFundamentalWave[i1];
+				osp->fundamentalWave[sample] = a + (b - a) * frac;
+				index += step;
+				if (index >= tableLength) index -= tableLength;
+			}
+			return;
+		}
+		if (bank == -1 && t->fundamentalWaveOctave != 0) {
+			for (size_t sample = 0; sample < osp->lengthSamples; ++sample) {
+				double phase = (fundamentalFrequency * (double)sample) / SampleRateD;
+				osp->fundamentalWave[sample] = (float)sin (2.0 * M_PI * phase);
+			}
+			return;
+		}
+		for (size_t sample = 0; sample < osp->lengthSamples; ++sample)
+			osp->fundamentalWave[sample] = osp->harmonicWave[0][sample];
+		return;
+	}
+#ifdef _WIN32
+	for (size_t sample = 0; sample < osp->lengthSamples; ++sample) {
+		double phase = (fundamentalFrequency * (double)sample) / SampleRateD;
+		phase -= floor (phase);
+		double index = phase * (double)SETBFREE_CUSTOM_WAVE_TABLE_SIZE;
+		int i0 = (int)floor (index) % SETBFREE_CUSTOM_WAVE_TABLE_SIZE;
+		int i1 = (i0 + 1) % SETBFREE_CUSTOM_WAVE_TABLE_SIZE;
+		double frac = index - floor (index);
+		double a = setbfree_custom_wavetables[bank][i0] / 32768.0;
+		double b = setbfree_custom_wavetables[bank][i1] / 32768.0;
+		osp->fundamentalWave[sample] = (float)(a + (b - a) * frac);
+	}
+#endif
+}
+
+void
+setFundamentalWaveBank (struct b_tonegen* t, int bank)
+{
+	if (!t) return;
+	if (bank < -1) bank = -1;
+	if (bank >= SETBFREE_CUSTOM_WAVE_BANK_COUNT)
+		bank = SETBFREE_CUSTOM_WAVE_BANK_COUNT - 1;
+	t->fundamentalWaveBank = bank;
+	if (bank < 0) {
+		t->waveHarmonicCosTarget[0] = 0.0f;
+		t->waveHarmonicSinTarget[0] = 1.0f;
+		for (int h = 1; h < 5; ++h) {
+			t->waveHarmonicCosTarget[h] = 0.0f;
+			t->waveHarmonicSinTarget[h] = 0.0f;
+		}
+#ifdef _WIN32
+		t->waveHarmonicCosCurrent[0] = 0.0f;
+		t->waveHarmonicSinCurrent[0] = 1.0f;
+		for (int h = 1; h < 5; ++h) {
+			t->waveHarmonicCosCurrent[h] = 0.0f;
+			t->waveHarmonicSinCurrent[h] = 0.0f;
+		}
+#endif
+	}
+#ifdef _WIN32
+	else {
+		float cycle[SETBFREE_CUSTOM_WAVE_TABLE_SIZE];
+		for (int i = 0; i < SETBFREE_CUSTOM_WAVE_TABLE_SIZE; ++i)
+			cycle[i] = setbfree_custom_wavetables[bank][i] / 32768.0f;
+		setWaveHarmonicProfile(t, cycle, SETBFREE_CUSTOM_WAVE_TABLE_SIZE);
+	}
+#endif
+	for (int i = 1; i <= NOF_WHEELS; ++i)
+		fillFundamentalWave (t, &t->oscillators[i], bank);
+	updateWaveTables (t);
+}
+
+void
+setFundamentalWaveOctave (struct b_tonegen* t, int octave)
+{
+	if (!t) return;
+	if (octave < -1) octave = -1;
+	if (octave > 1) octave = 1;
+	t->fundamentalWaveOctave = octave;
+	for (int i = 1; i <= NOF_WHEELS; ++i)
+		fillFundamentalWave (t, &t->oscillators[i], t->fundamentalWaveBank);
+	updateWaveTables (t);
+}
+
+void
+setFundamentalWaveExternal (struct b_tonegen* t, const float* samples, int length)
+{
+	if (!t || !samples || length < 2) return;
+	if (length > 2048) length = 2048;
+	setWaveHarmonicProfile(t, samples, length);
+#ifndef _WIN32
+	for (int k = 0; k < 2048; ++k) {
+		double p = (double)k * length / 2048;
+		int a = (int)p, b = a + 1 == length ? 0 : a + 1;
+		t->externalTarget[k] = samples[a] + (samples[b] - samples[a]) * (p - a);
+	}
+	t->fundamentalWaveBank = -2;
+	return;
+#else
+	memcpy (t->externalFundamentalWave, samples, (size_t)length * sizeof (float));
+	t->externalFundamentalWaveLength = length;
+	t->fundamentalWaveBank = -2;
+	for (int i = 1; i <= NOF_WHEELS; ++i)
+		fillFundamentalWave (t, &t->oscillators[i], -2);
+	updateWaveTables (t);
+#endif
+}
+
+void
+setWaveHarmonicProfile (struct b_tonegen* t, const float* samples, int length)
+{
+	if (!t) return;
+	float cosProfile[5], sinProfile[5];
+	measureWaveHarmonicProfile(samples, length, cosProfile, sinProfile);
+	for (int h = 0; h < 5; ++h) {
+		t->waveHarmonicCosTarget[h] = cosProfile[h];
+		t->waveHarmonicSinTarget[h] = sinProfile[h];
+	}
+#ifdef _WIN32
+	for (int h = 0; h < 5; ++h) {
+		t->waveHarmonicCosCurrent[h] = cosProfile[h];
+		t->waveHarmonicSinCurrent[h] = sinProfile[h];
+	}
+#endif
+}
+
+void
+setWaveShape (struct b_tonegen* t, double shape)
+{
+	if (!t) return;
+	t->waveShapeTarget = clampWaveShape (shape);
+}
+
+void
+setWaveShapeImmediate (struct b_tonegen* t, double shape)
+{
+	if (!t) return;
+	t->waveShapeCurrent = t->waveShapeTarget = clampWaveShape (shape);
+	updateWaveTables (t);
+}
+
+static int
+advanceWaveShape (struct b_tonegen* t)
+{
+	double target = clampWaveShape (t->waveShapeTarget);
+	double difference = target - t->waveShapeCurrent;
+	if (difference == 0.0) return 0;
+	if (fabs (difference) <= 0.02) {
+		t->waveShapeCurrent = target;
+	} else {
+		t->waveShapeCurrent += difference > 0.0 ? 0.02 : -0.02;
+	}
+	return 1;
+}
+
+void
+setWaveHarmonics (struct b_tonegen* t, const double harmonics[5])
+{
+	if (!t || !harmonics) return;
+	for (int h = 0; h < 5; ++h)
+		t->waveHarmonicsTarget[h] = harmonics[h];
+}
+
+void
+setWaveHarmonicsImmediate (struct b_tonegen* t, const double harmonics[5])
+{
+	if (!t || !harmonics) return;
+	for (int h = 0; h < 5; ++h)
+		t->waveHarmonicsCurrent[h] = t->waveHarmonicsTarget[h] = harmonics[h];
+	updateWaveTables (t);
+}
+
+static int
+advanceWaveHarmonics (struct b_tonegen* t)
+{
+	int changed = 0;
+	float delta = t->fundamentalMixTarget - t->fundamentalMix;
+	if (delta != 0.0f) {
+		t->fundamentalMix += fmaxf (-0.05f, fminf (0.05f, delta));
+		changed = 1;
+	}
+	for (int h = 0; h < 5; ++h) {
+		double difference = t->waveHarmonicsTarget[h] - t->waveHarmonicsCurrent[h];
+		if (fabs (difference) <= 0.05) {
+			if (difference != 0.0) changed = 1;
+			t->waveHarmonicsCurrent[h] = t->waveHarmonicsTarget[h];
+		} else {
+			t->waveHarmonicsCurrent[h] += difference > 0.0 ? 0.05 : -0.05;
+			changed = 1;
+		}
+		difference = t->waveHarmonicCosTarget[h] -
+			t->waveHarmonicCosCurrent[h];
+		if (fabs (difference) <= 0.05) {
+			if (difference != 0.0) changed = 1;
+			t->waveHarmonicCosCurrent[h] = t->waveHarmonicCosTarget[h];
+		} else {
+			t->waveHarmonicCosCurrent[h] += difference > 0.0 ? 0.05f : -0.05f;
+			changed = 1;
+		}
+		difference = t->waveHarmonicSinTarget[h] -
+			t->waveHarmonicSinCurrent[h];
+		if (fabs (difference) <= 0.05) {
+			if (difference != 0.0) changed = 1;
+			t->waveHarmonicSinCurrent[h] = t->waveHarmonicSinTarget[h];
+		} else {
+			t->waveHarmonicSinCurrent[h] += difference > 0.0 ? 0.05f : -0.05f;
+			changed = 1;
+		}
+	}
+	return changed;
 }
 
 /**
@@ -2990,6 +3538,16 @@ freeToneGenerator (struct b_tonegen* t)
 	freeListElements (t->leRuntime);
 	int i;
 	for (i = 1; i <= NOF_WHEELS; i++) {
+		for (int h = 0; h < 5; ++h) {
+			if (t->oscillators[i].harmonicWave[h])
+				free (t->oscillators[i].harmonicWave[h]);
+			if (t->oscillators[i].harmonicCosWave[h])
+				free (t->oscillators[i].harmonicCosWave[h]);
+		}
+		if (t->oscillators[i].fundamentalWave) free (t->oscillators[i].fundamentalWave);
+		if (t->oscillators[i].fixedWave) free (t->oscillators[i].fixedWave);
+		if (t->oscillators[i].shapeSawWave) free (t->oscillators[i].shapeSawWave);
+		if (t->oscillators[i].shapePulseWave) free (t->oscillators[i].shapePulseWave);
 		if (t->oscillators[i].wave)
 			free (t->oscillators[i].wave);
 	}
@@ -3147,6 +3705,13 @@ oscGenerateFragment (struct b_tonegen* t, float* buf, size_t lengthSamples)
 
 #endif /* KEYCOMPRESSION */
 
+#ifdef _WIN32
+	if (advanceWaveShape (t) || advanceWaveHarmonics (t))
+		updateWaveTables (t);
+#else
+	prepare_live_wave(t);
+#endif
+
 	/* End of declarations */
 
 	/* Reset the core program */
@@ -3230,6 +3795,9 @@ oscGenerateFragment (struct b_tonegen* t, float* buf, size_t lengthSamples)
 		int         oscNumber = t->activeOscList[i];          /* Get the oscillator number */
 		AOTElement* aop       = &(t->aot[oscNumber]);         /* Get a pointer to active struct */
 		osp                   = &(t->oscillators[oscNumber]); /* Point to the oscillator */
+#ifndef _WIN32
+        render_live_wheel(t, osp);
+#endif
 
 		if (osp->rflags & ORF_REMOVED) { /* Decay instruction for removed osc. */
 			/* Put it on the removal list */

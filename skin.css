@@ -7,6 +7,9 @@
   --shadow: none;
 }
 
+/* Slot numbers stay legible on both the orange and red pads. */
+.button-tx { fill: #17130f; font-weight: 700; }
+
 /* Flat, schematic tonewheel-organ drawbars: no bitmap assets are needed. */
 .look-slot {
   fill: #090806;

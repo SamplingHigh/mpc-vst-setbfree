@@ -1,0 +1,46 @@
+--- vst2_wrap.c
++++ vst2_wrap.c
+@@ -132,4 +132,5 @@ typedef struct {
+     volatile int holdFrames[NPARAMS];  /* momentary params: frames left before reporting back to 0 (hold_ms) */
+     long long press_ms[NPARAMS];       /* momentary params: when the last press that was acted on arrived (CLOCK_MONOTONIC ms), see set_param_now */
++    volatile char step_pressed[NPARAMS]; /* full-size stepper press already handled; cleared by its release */
+     volatile char changed[NPARAMS];  /* params the plugin changed itself (step_of on an option), to report */
+     float last_pos[NPARAMS]; /* stepped params: the last position the host asked for, in steps (-1 = none yet) */
+@@ -286,5 +287,28 @@ static void set_param_now(AEffect *e, int32_t i, float n) {
+          * correct even if the DSP changed it independently (e.g. loading a bank shifts the patch).
+          * This trigger's own key is never sent to the DSP at all. */
+-        if (n > 0.5f) {
++        /* A Q-Link mapped to a momentary trigger sends a small positive
++         * normalized nudge (rather than a full button value).  The actual
++         * release is zero, so accept every positive press/nudge and ignore
++         * the release.  A touchscreen tap can arrive as two full positive
++         * writes; only the first rising edge is a press. */
++        if (n <= 0.0001f) {
++            w->step_pressed[i] = 0;
++        } else {
++            if (n > 0.5f && w->step_pressed[i]) {
++                struct timespec ts;
++                clock_gettime(CLOCK_MONOTONIC, &ts);
++                long long now = ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
++                if (w->press_ms[i] && now - w->press_ms[i] < 250) {
++                    w->need_update_display = 1;
++                    return;
++                }
++                w->step_pressed[i] = 0;
++            }
++            if (n > 0.5f) {
++                struct timespec ts;
++                clock_gettime(CLOCK_MONOTONIC, &ts);
++                w->press_ms[i] = ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
++                w->step_pressed[i] = 1;
++            }
+             const param_t *tp = &PARAMS[p->step_target];
+             if (tp->nopts > 1 && eng_get(w, tp->key, buf, sizeof buf) > 0) {
+@@ -623,5 +647,6 @@ static void housekeeping(AEffect *e, int32_t n) {
+                     w->last_pos[i] = -1;   /* the host's last position no longer stands (settle()) */
+                     w->cc_changed[i] = 1;
+-                    if (PARAMS[i].nopts > 1) w->need_update_display = 1;
++                    if (PARAMS[i].nopts > 1 || !strncmp(key, "lower_slot_", 11) || !strncmp(key, "upper_slot_", 11))
++                        w->need_update_display = 1;
+                     break;
+                 }

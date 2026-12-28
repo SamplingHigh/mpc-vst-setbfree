@@ -3,6 +3,7 @@
 # Docker-free build for the workspace's Debian/Ubuntu armhf cross-toolchain.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
+python3 "$here/tools/pack_tonewheel.py"
 MPC_VST="${MPC_VST:-$here/../../working/research/mpc-vst-plugins}"
 if [ -z "${HTML_ART_PY:-}" ]; then
   if [ -x "$HOME/force-runtime/.venv-html-art/bin/python3" ]; then
@@ -28,6 +29,7 @@ chmod +x "$here/build/html_art_runner"
 SHADOW_ART="$here/build/html_art_runner" python3 "$MPC_VST/tools/gen_vst.py" "$here/vst.json"
 
 cd "$here"
+patch --batch -o build/vst2_wrap.c "$MPC_VST/wrapper/vst2_wrap.c" < tools/force-wrapper.patch
 sources=(
   src/setbfree_engine.c
   src/dsp/src/midi.c src/dsp/src/cfgParser.c src/dsp/src/program.c
@@ -35,14 +37,18 @@ sources=(
   src/dsp/src/pgmParser.c src/dsp/src/memstream.c src/dsp/src/midnam.c
   src/dsp/b_whirl/eqcomp.c src/dsp/b_whirl/whirl.c
   src/dsp/b_overdrive/overdrive.c src/dsp/b_reverb/reverb.c
-  "$MPC_VST/wrapper/vst2_wrap.c"
+  build/vst2_wrap.c
 )
 "$cc" -O2 -Wall -Wextra -Wno-unused-parameter -fPIC -shared \
   -fvisibility=hidden -std=gnu11 -DLV2SYNTH -DHAVE_MEMSTREAM \
-  -Ibuild -I"$MPC_VST/wrapper" -Isrc/dsp/src -Isrc/dsp/b_overdrive \
+  -I"$here/build" -I"$MPC_VST/wrapper" -Isrc/dsp/src -Isrc/dsp/b_overdrive \
   -Isrc/dsp/b_reverb -Isrc/dsp/b_whirl \
   "${sources[@]}" -lm -Wl,--no-undefined -o build/setbfree.so
 "$strip" build/setbfree.so
+# A shared Zig cache can retain an older params.h from another port using
+# relative -Ibuild. Reject a wrapper that lacks the last skin binding.
+last_key=$(tail -n1 params.lock | tr -d '\r')
+grep -aFq "$last_key" build/setbfree.so || { echo "Stale VST parameter table: missing $last_key" >&2; exit 1; }
 
 echo "-- exported --"
 arm-linux-gnueabihf-readelf --dyn-syms -W build/setbfree.so | \

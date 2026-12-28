@@ -9,3 +9,5 @@ dist-catalog/
 preview-*.png
 Update-SkinOnForce.log
 work_images/
+assets/WAVETABLES/organs/
+*.wav.meta

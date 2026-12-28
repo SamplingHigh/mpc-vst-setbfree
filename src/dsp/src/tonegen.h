@@ -123,8 +123,20 @@ typedef struct _coreins {
  * The wave pointer points to a 16-bit PCM loop which contains the fundamental
  * frequency and harmonics of the tonewheel.
  */
+#define MAX_PARTIALS 12
+
 struct _oscillator {
 	float* wave; /**< Pointer to tonewheel 'sample' */
+#ifndef _WIN32
+	double cyclePhase;
+#endif
+	float* harmonicWave[5]; /**< Precomputed H1-H5 sine basis tables */
+	float* harmonicCosWave[5]; /**< Precomputed H1-H5 cosine basis tables */
+	float* fundamentalWave; /**< Optional sampled fundamental wavetable */
+	float* fixedWave; /**< Non-developer harmonic/configuration contribution */
+	float* shapeSawWave; /**< Unit sawtooth-shape contribution */
+	float* shapePulseWave; /**< Unit pulse-shape contribution */
+	double fixedHarmonics[MAX_PARTIALS];
 
 	size_t lengthSamples; /**< Nof samples in wave */
 	double frequency;     /**< The frequency (Hertz) */
@@ -485,8 +497,27 @@ struct b_tonegen {
 /*
  * Default amplitudes of tonewheel harmonics
  */
-#define MAX_PARTIALS 12
 	double wheel_Harmonics[MAX_PARTIALS]; /** < amplitudes of tonewheel harmonics */
+	double waveShapeCurrent;
+	double waveShapeTarget;
+	double waveHarmonicsCurrent[5];
+	double waveHarmonicsTarget[5];
+	/* Fourier components of the selected fundamental cycle, normalized to its
+	 * fundamental. H2-H5 use both quadratures instead of bare sine partials. */
+	float waveHarmonicCosCurrent[5], waveHarmonicSinCurrent[5];
+	float waveHarmonicCosTarget[5], waveHarmonicSinTarget[5];
+	int fundamentalWaveBank; /**< -1 = native sine, otherwise custom bank index */
+	float fundamentalMix; /**< 0 = native sine, 1 = selected cycle */
+	float fundamentalMixTarget;
+	int fundamentalWaveOctave; /**< -1 / 0 / +1 fundamental wavetable octave */
+	float externalFundamentalWave[2048]; /**< Runtime developer wavetable */
+	int externalFundamentalWaveLength;
+#ifndef _WIN32
+	float externalTarget[2048], externalPrevious[2048];
+	double previousHarmonics[5];
+	float previousWaveHarmonicCos[5], previousWaveHarmonicSin[5];
+	float previousMix;
+#endif
 
 	/**
  * The wheelHarmonics array is filled in during configuration. The list in
@@ -575,6 +606,14 @@ extern void setEnvReleaseClickLevel (struct b_tonegen* t, double u);
 extern void setEnvAtkClkMinLength (struct b_tonegen* t, double u);
 extern void setEnvAtkClkMaxLength (struct b_tonegen* t, double u);
 extern void setKeyClick (struct b_tonegen* t, int v);
+extern void setWaveShape (struct b_tonegen* t, double shape);
+extern void setWaveShapeImmediate (struct b_tonegen* t, double shape);
+extern void setWaveHarmonics (struct b_tonegen* t, const double harmonics[5]);
+extern void setWaveHarmonicsImmediate (struct b_tonegen* t, const double harmonics[5]);
+extern void setFundamentalWaveBank (struct b_tonegen* t, int bank);
+extern void setFundamentalWaveOctave (struct b_tonegen* t, int octave);
+extern void setFundamentalWaveExternal (struct b_tonegen* t, const float* samples, int length);
+extern void setWaveHarmonicProfile (struct b_tonegen* t, const float* samples, int length);
 extern int oscConfig (struct b_tonegen* t, ConfigContext* cfg);
 extern const ConfigDoc* oscDoc ();
 extern void initToneGenerator (struct b_tonegen* t, void* m);
