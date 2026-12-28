@@ -882,8 +882,7 @@ static void set_one(organ_t *o, const char *key, const char *text) {
             v = clampd(v, -0.3, 0.3);
             o->developer_harmonics[1 + i - P_H2] = v;
         } else if (i == P_TABLE) {
-            /* Index 10 belonged to a private development bank. */
-            v = v == 10.0 ? defs[P_TABLE].def : lround(clampd(v, 0, TABLE_COUNT - 1));
+            v = lround(clampd(v, 0, TABLE_COUNT - 1));
         } else {
             v = clampd(v, 0.0, 100.0);
         }

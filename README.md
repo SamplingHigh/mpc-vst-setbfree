@@ -61,8 +61,7 @@ rotary selector follows pedal changes.
 The release starts with **bw_squ**, scan at zero and the mixer fully
 on the sine side. The ten banks cover blends, distortion, basic shapes,
 raw waves, saws, rounded saws, sine harmonics, squares, rounded squares
-and triangles. Projects from the private 11-bank build that selected
-`organs` fall back to `bw_squ`.
+and triangles.
 
 ## Screens
 

@@ -184,8 +184,10 @@ int main(void) {
     api->set_param(o, "tw_h4", "1");
     expect(o, "tw_h4", "0.3");
     api->set_param(o, "tw_mix", "100");
-    api->set_param(o, "tw_table", "10"); /* private development bank */
-    expect(o, "tw_table", "7");
+    api->set_param(o, "tw_table", "999");
+    expect(o, "tw_table", "9");
+    api->set_param(o, "tw_table", "-1");
+    expect(o, "tw_table", "0");
     for (int i = 0; i < 10; i++) {
         char index[16];
         snprintf(index, sizeof index, "%d", i);
