@@ -48,6 +48,18 @@ architectures with the porting kit's catalog checker. A QEMU test qualifies
 the Gen2 binary for experimental distribution only. Add a Gen2 device record
 to `tested.json` after testing on physical hardware.
 
+## 0.5.1 packaging-only release
+
+Use the verified 0.5.0 ARMv7 and AArch64 installer zips as inputs. For each
+architecture, extract its own `portable/<skin>/` folder. Keep the original
+`setbfree.so`, `Plugin Skins/` and `version.xml`. Use the original plugin
+list entry, license extras and plugin ID. Run the pinned `tools/release.py`
+with `--version 0.5.1` for both architectures, passing `--bench bench.txt` only
+for ARMv7. Use `tools/sdk_zip.py` with the ARMv7 installer only because the
+two original skins use different generated resource names. Compare every
+binary and skin file against the original before publishing. The normal
+workflow rebuilds the plugin, so use this procedure for 0.5.1 only.
+
 ## Reproduce the published 0.5.0 packages
 
 Use the original Open MPC kit revision `9e7c0010789d8728f1f6fe3e96d2098a530080a7`
