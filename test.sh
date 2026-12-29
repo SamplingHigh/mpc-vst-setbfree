@@ -22,3 +22,6 @@ done
 gcc "${flags[@]}" -Isrc/dsp/src -Isrc/dsp/b_overdrive -Isrc/dsp/b_whirl -Isrc/dsp/b_reverb \
   -DLV2SYNTH -DHAVE_MEMSTREAM tests/tonewheel-smoothing.c "${objects[@]}" -lm -pthread -o build/morph-test
 ./build/morph-test
+gcc "${flags[@]}" -Isrc/dsp/src -Isrc/dsp/b_overdrive -Isrc/dsp/b_whirl -Isrc/dsp/b_reverb \
+  -DLV2SYNTH -DHAVE_MEMSTREAM tests/leakage-smoothing.c "${objects[@]}" -lm -pthread -o build/leakage-test
+./build/leakage-test

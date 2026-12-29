@@ -65,7 +65,20 @@ typedef struct deflist_element {
 			float fc;
 		} ssf;
 	} u;
+	/* Runtime leakage metadata. Configuration-only entries keep the mask at
+	 * zero; compiled play-matrix entries use baseLevel plus the mask to derive
+	 * their current gain without rebuilding the matrix. */
+	float        baseLevel;
+	unsigned int leakageMask;
 } ListElement;
+
+/* Leakage path bits carried from the terminal/key model into the runtime
+ * contribution list. */
+#define LEAKAGE_COMPARTMENT_MAIN       0x01u
+#define LEAKAGE_COMPARTMENT_CROSSTALK  0x02u
+#define LEAKAGE_TRANSFORMER            0x04u
+#define LEAKAGE_TERMINAL_STRIP         0x08u
+#define LEAKAGE_WIRING                 0x10u
 
 /**
  * Wheels refer to number of signal sources in the tonegenerator.
@@ -481,6 +494,10 @@ struct b_tonegen {
 
 	double defaultWiringCrosstalk;
 
+	/* Smoothed runtime values corresponding to the four default leakage
+	 * controls. The default* fields above remain the targets. */
+	double leakageCurrent[4];
+
 	/**
  * Signals weaker than this are not put on the contribution list.
  */
@@ -614,6 +631,7 @@ extern void setFundamentalWaveBank (struct b_tonegen* t, int bank);
 extern void setFundamentalWaveOctave (struct b_tonegen* t, int octave);
 extern void setFundamentalWaveExternal (struct b_tonegen* t, const float* samples, int length);
 extern void setWaveHarmonicProfile (struct b_tonegen* t, const float* samples, int length);
+extern void setToneGeneratorCrosstalk (struct b_tonegen* t, int index, double value);
 extern int oscConfig (struct b_tonegen* t, ConfigContext* cfg);
 extern const ConfigDoc* oscDoc ();
 extern void initToneGenerator (struct b_tonegen* t, void* m);

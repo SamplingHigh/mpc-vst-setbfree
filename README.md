@@ -89,9 +89,9 @@ channel. With split mode disabled, the whole keyboard drives the upper manual.
 The two split modes use setBfree's native channel-A key map. MIDI note ranges in
 the engine are upper/lower C2-C7 (36-96) and pedal C1-C3 (24-49).
 
-Changing one of the four leakage/crosstalk settings rebuilds the
-organ core and can briefly mute audio; these controls are therefore on the
-SETTINGS page and are intended for sound setup rather than performance moves.
+The four leakage/crosstalk settings are smoothed in the running tonewheel
+engine. They can therefore be adjusted while notes are held without rebuilding
+the organ core or briefly muting audio.
 
 ## Install
 

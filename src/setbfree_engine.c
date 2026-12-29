@@ -398,10 +398,11 @@ static void apply_param(organ_t *o, int i) {
     case P_TRANSFORMER_CROSSTALK:
     case P_TERMINAL_CROSSTALK:
     case P_WIRING_CROSSTALK:
-        /* These values are compiled into setBfree's play matrix. Wait a few
-         * audio blocks after the last move so a touchscreen drag causes one
-         * rebuild, rather than allocating a complete organ on every pixel. */
-        o->rebuild_delay = 8;
+        /* The play matrix carries leakage metadata and follows these targets
+         * on the audio clock. No engine rebuild is needed, so held notes also
+         * morph smoothly while the control is moved. */
+        setToneGeneratorCrosstalk(o->core.synth,
+            i - P_COMPARTMENT_CROSSTALK, o->value[i]);
         return;
     case P_TONE_GENERATOR_MODEL:
         /* The tonewheel allocation and foldback tables are created during

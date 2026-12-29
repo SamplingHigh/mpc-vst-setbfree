@@ -57,6 +57,8 @@
 #define LE_BUSNUMBER_OF(LEP) ((LEP)->u.ssf.sb)
 #define LE_TAPER_OF(LEP) ((LEP)->u.ssf.fc)
 #define LE_LEVEL_OF(LEP) ((LEP)->u.ssf.fc)
+#define LE_BASE_LEVEL_OF(LEP) ((LEP)->baseLevel)
+#define LE_LEAKAGE_MASK_OF(LEP) ((LEP)->leakageMask)
 
 /**
  * LE_BLOCKSIZE is the number ListElements we allocate in each call to
@@ -319,6 +321,10 @@ initValues (struct b_tonegen* t)
 	t->defaultTransformerCrosstalk   = 0.0;
 	t->defaultTerminalStripCrosstalk = 0.01; /* -40 db */
 	t->defaultWiringCrosstalk        = 0.01; /* -40 dB */
+	t->leakageCurrent[0]             = t->defaultCompartmentCrosstalk;
+	t->leakageCurrent[1]             = t->defaultTransformerCrosstalk;
+	t->leakageCurrent[2]             = t->defaultTerminalStripCrosstalk;
+	t->leakageCurrent[3]             = t->defaultWiringCrosstalk;
 	t->contributionFloorLevel        = 0.0000158;
 	t->contributionMinLevel          = 0.0;
 	int i;
@@ -426,6 +432,8 @@ newListElement (ListElement** pple)
 	rtn             = (*pple)[1].next;
 	(*pple)[1].next = rtn->next;
 	rtn->next       = NULL;
+	rtn->baseLevel = 1.0f;
+	rtn->leakageMask = 0;
 
 	return rtn;
 } /* newListElement */
@@ -569,6 +577,85 @@ static void render_live_wheel(struct b_tonegen* t, struct _oscillator* osp) {
 }
 #endif
 
+static float leakagePathGain (const struct b_tonegen* t, const ListElement* lep);
+
+/* Update the leakage controls on the audio clock. The play matrix is built
+ * once, while each compiled contribution keeps a base gain and a leakage
+ * mask. Active bus levels are adjusted by the same delta as the contribution
+ * list, so held notes follow the control without a key-off/key-on or a core
+ * rebuild. */
+static void
+prepare_live_leakage (struct b_tonegen* t, size_t lengthSamples)
+{
+	const float chase = 1.0f - expf (-(float)lengthSamples /
+	                                (0.020f * SampleRateD));
+	double target[4] = {
+		t->defaultCompartmentCrosstalk,
+		t->defaultTransformerCrosstalk,
+		t->defaultTerminalStripCrosstalk,
+		t->defaultWiringCrosstalk
+	};
+	int changed = 0;
+	int i;
+
+	for (i = 0; i < 4; ++i) {
+		double old = t->leakageCurrent[i];
+		double next = old + chase * (target[i] - old);
+		if (fabs (target[i] - next) < 1e-9)
+			next = target[i];
+		t->leakageCurrent[i] = next;
+		if (fabs (next - old) > 1e-12)
+			changed = 1;
+	}
+	if (!changed)
+		return;
+
+	for (i = 0; i < MAX_KEYS; ++i) {
+		ListElement* lep;
+		for (lep = t->keyContrib[i]; lep != NULL; lep = lep->next) {
+			float old = LE_LEVEL_OF (lep);
+			float next;
+			if (LE_LEAKAGE_MASK_OF (lep) == 0)
+				continue;
+			next = leakagePathGain (t, lep);
+			LE_LEVEL_OF (lep) = next;
+			if (t->activeKeys[i] && next != old) {
+				int wheelNumber = LE_WHEEL_NUMBER_OF (lep);
+				struct _oscillator* osp = &(t->oscillators[wheelNumber]);
+				int oldAudible = old > 0.0f;
+				int newAudible = next > 0.0f;
+				if (!oldAudible && newAudible) {
+					if (t->aot[wheelNumber].refCount == 0) {
+						osp->rflags = OR_ADD;
+						if (osp->aclPos == -1) {
+							osp->aclPos = t->activeOscLEnd;
+							t->activeOscList[t->activeOscLEnd++] = wheelNumber;
+						}
+					} else {
+						osp->rflags |= ORF_MODIFIED;
+					}
+					t->aot[wheelNumber].busLevel[LE_BUSNUMBER_OF (lep)] += next;
+					t->aot[wheelNumber].keyCount[LE_BUSNUMBER_OF (lep)] += 1;
+					t->aot[wheelNumber].refCount += 1;
+				} else if (oldAudible && !newAudible) {
+					t->aot[wheelNumber].busLevel[LE_BUSNUMBER_OF (lep)] -= old;
+					t->aot[wheelNumber].keyCount[LE_BUSNUMBER_OF (lep)] -= 1;
+					t->aot[wheelNumber].refCount -= 1;
+					assert (0 <= t->aot[wheelNumber].refCount);
+					if (t->aot[wheelNumber].refCount == 0)
+						osp->rflags = OR_REM;
+					else
+						osp->rflags |= ORF_MODIFIED;
+				} else {
+					t->aot[wheelNumber].busLevel[LE_BUSNUMBER_OF (lep)] +=
+					    next - old;
+					osp->rflags |= ORF_MODIFIED;
+				}
+			}
+		}
+	}
+}
+
 /* Measure the first five Fourier components of a single-cycle developer
  * waveform. The result is normalized to the fundamental and keeps both
  * quadratures, so H2-H5 reproduce the source wave's phase as well as its
@@ -624,6 +711,23 @@ setToneGeneratorModel (struct b_tonegen* t, int variant)
 		case TG_91FB12:
 			t->tgVariant = variant;
 			break;
+	}
+}
+
+void
+setToneGeneratorCrosstalk (struct b_tonegen* t, int index, double value)
+{
+	if (index < 0 || 3 < index)
+		return;
+	if (value < 0.0)
+		value = 0.0;
+	if (1.0 < value)
+		value = 1.0;
+	switch (index) {
+		case 0: t->defaultCompartmentCrosstalk = value; break;
+		case 1: t->defaultTransformerCrosstalk = value; break;
+		case 2: t->defaultTerminalStripCrosstalk = value; break;
+		case 3: t->defaultWiringCrosstalk = value; break;
 	}
 }
 
@@ -862,6 +966,7 @@ applyManualDefaults (struct b_tonegen* t, int keyOffset, int busOffset)
 				LE_TERMINAL_OF (lep)  = (short)terminalNumber;
 				LE_BUSNUMBER_OF (lep) = (short)(b + busOffset);
 				LE_LEVEL_OF (lep)     = (float)taperingModel (k, b);
+				LE_BASE_LEVEL_OF (lep) = LE_LEVEL_OF (lep);
 
 				appendListElement (&(t->keyTaper[keyNumber]), lep);
 			}
@@ -899,6 +1004,7 @@ applyPedalDefaults (struct b_tonegen* t, int nofPedals)
 				LE_TERMINAL_OF (lep)  = (short)terminalNumber;
 				LE_BUSNUMBER_OF (lep) = (short)(b + PEDAL_BUS_LO);
 				LE_LEVEL_OF (lep)     = (float)dBToGain (taperReference);
+				LE_BASE_LEVEL_OF (lep) = LE_LEVEL_OF (lep);
 				appendListElement (&(t->keyTaper[keyNumber]), lep);
 			}
 		}
@@ -930,9 +1036,12 @@ applyDefaultCrosstalk (struct b_tonegen* t, int keyOffset, int busOffset)
 					ListElement* nlep      = newConfigListElement (t);
 					LE_TERMINAL_OF (nlep)  = LE_TERMINAL_OF (lep);
 					LE_BUSNUMBER_OF (nlep) = busNumber;
-					LE_LEVEL_OF (nlep) =
-					    (t->defaultWiringCrosstalk * LE_LEVEL_OF (lep)) /
+					LE_BASE_LEVEL_OF (nlep) =
+					    LE_LEVEL_OF (lep) /
 					    abs (busNumber - LE_BUSNUMBER_OF (lep));
+					LE_LEVEL_OF (nlep) =
+					    (float)(t->defaultWiringCrosstalk * LE_BASE_LEVEL_OF (nlep));
+					LE_LEAKAGE_MASK_OF (nlep) = LEAKAGE_WIRING;
 					appendListElement (&(t->keyCrosstalk[keyNumber]), nlep);
 				}
 			}
@@ -1027,16 +1136,18 @@ applyDefaultConfiguration (struct b_tonegen* t)
 				continue;
 			lep                      = newConfigListElement (t);
 			LE_WHEEL_NUMBER_OF (lep) = wheel;
-			LE_WHEEL_LEVEL_OF (lep)  = 1.0 - t->defaultCompartmentCrosstalk;
+			LE_BASE_LEVEL_OF (lep)   = 1.0f;
+			LE_WHEEL_LEVEL_OF (lep)  = (float)(1.0 - t->defaultCompartmentCrosstalk);
+			LE_LEAKAGE_MASK_OF (lep) = LEAKAGE_COMPARTMENT_MAIN;
 			appendListElement (&(t->terminalMix[i]), lep);
-			if (0.0 < t->defaultCompartmentCrosstalk) {
-				wheel = defaultWheelNumber (t, wheelPairs[i]);
-				if (0 < wheel) {
-					lep                      = newConfigListElement (t);
-					LE_WHEEL_NUMBER_OF (lep) = wheel;
-					LE_WHEEL_LEVEL_OF (lep)  = t->defaultCompartmentCrosstalk;
-					appendListElement (&(t->terminalMix[i]), lep);
-				}
+			wheel = defaultWheelNumber (t, wheelPairs[i]);
+			if (0 < wheel) {
+				lep                      = newConfigListElement (t);
+				LE_WHEEL_NUMBER_OF (lep) = wheel;
+				LE_BASE_LEVEL_OF (lep)   = 1.0f;
+				LE_WHEEL_LEVEL_OF (lep)  = (float)t->defaultCompartmentCrosstalk;
+				LE_LEAKAGE_MASK_OF (lep) = LEAKAGE_COMPARTMENT_CROSSTALK;
+				appendListElement (&(t->terminalMix[i]), lep);
 			}
 		}
 	}
@@ -1049,8 +1160,7 @@ applyDefaultConfiguration (struct b_tonegen* t)
    * mix of that neighbour.
    */
 
-	if (0.0 < t->defaultTransformerCrosstalk) {
-		for (i = 44; i <= NOF_WHEELS; i++) {
+	for (i = 44; i <= NOF_WHEELS; i++) {
 			int east = 0;
 			int west = 0;
 
@@ -1060,7 +1170,9 @@ applyDefaultConfiguration (struct b_tonegen* t)
 			if (0 < east) {
 				lep                      = newConfigListElement (t);
 				LE_WHEEL_NUMBER_OF (lep) = (short)east;
-				LE_WHEEL_LEVEL_OF (lep)  = t->defaultTransformerCrosstalk;
+				LE_BASE_LEVEL_OF (lep)   = 1.0f;
+				LE_WHEEL_LEVEL_OF (lep)  = (float)t->defaultTransformerCrosstalk;
+				LE_LEAKAGE_MASK_OF (lep) = LEAKAGE_TRANSFORMER;
 				appendListElement (&(t->terminalMix[i]), lep);
 			}
 
@@ -1068,15 +1180,15 @@ applyDefaultConfiguration (struct b_tonegen* t)
 			if (0 < west) {
 				lep                      = newConfigListElement (t);
 				LE_WHEEL_NUMBER_OF (lep) = (short)west;
-				LE_WHEEL_LEVEL_OF (lep)  = t->defaultTransformerCrosstalk;
+				LE_BASE_LEVEL_OF (lep)   = 1.0f;
+				LE_WHEEL_LEVEL_OF (lep)  = (float)t->defaultTransformerCrosstalk;
+				LE_LEAKAGE_MASK_OF (lep) = LEAKAGE_TRANSFORMER;
 				appendListElement (&(t->terminalMix[i]), lep);
 			}
 		}
 
-	} /* if defaultTransformerCrosstalk */
 
-	if (0.0 < t->defaultTerminalStripCrosstalk) {
-		for (i = 1; i <= NOF_WHEELS; i++) {
+	for (i = 1; i <= NOF_WHEELS; i++) {
 			int east = 0;
 			int west = 0;
 			if (defaultWheelNumber (t, i) == 0)
@@ -1087,7 +1199,9 @@ applyDefaultConfiguration (struct b_tonegen* t)
 			if (0 < east) {
 				lep                      = newConfigListElement (t);
 				LE_WHEEL_NUMBER_OF (lep) = (short)east;
-				LE_WHEEL_LEVEL_OF (lep)  = t->defaultTerminalStripCrosstalk;
+				LE_BASE_LEVEL_OF (lep)   = 1.0f;
+				LE_WHEEL_LEVEL_OF (lep)  = (float)t->defaultTerminalStripCrosstalk;
+				LE_LEAKAGE_MASK_OF (lep) = LEAKAGE_TERMINAL_STRIP;
 				appendListElement (&(t->terminalMix[i]), lep);
 			}
 
@@ -1095,11 +1209,12 @@ applyDefaultConfiguration (struct b_tonegen* t)
 			if (0 < west) {
 				lep                      = newConfigListElement (t);
 				LE_WHEEL_NUMBER_OF (lep) = (short)west;
-				LE_WHEEL_LEVEL_OF (lep)  = t->defaultTerminalStripCrosstalk;
+				LE_BASE_LEVEL_OF (lep)   = 1.0f;
+				LE_WHEEL_LEVEL_OF (lep)  = (float)t->defaultTerminalStripCrosstalk;
+				LE_LEAKAGE_MASK_OF (lep) = LEAKAGE_TERMINAL_STRIP;
 				appendListElement (&(t->terminalMix[i]), lep);
 			}
 		}
-	} /* if defaultTerminalStripCrosstalk */
 
 	/* Key connections and taper */
 
@@ -1119,171 +1234,110 @@ applyDefaultConfiguration (struct b_tonegen* t)
 
 } /* applyDefaultConfiguration */
 
-/**
- * Support function for function compilePlayMatrix() below.
- * A list element is provided that connects a bus with a terminal using a
- * specific gain; ie the element represents a key contact and a signal path
- * to a tonegenerator terminal, by tapering wire or crosstalk induction.
- * This function resolves the terminal address into the oscillators that
- * leave their signals there. For each such oscillator (wheel) we accumulate
- * its contribution in a dynamic matrix where there is a row for each wheel
- * number and column for each bus to which the wheel contributes.
- * The matrix describes a single key each time it is used.
- *
- * @param lep         List element to insert.
- * @param cpmBus      For each row, describes the bus numbers in the row.
- * @param cpmGain     For each wheel and bus, the gain fed to the bus.
- * @param wheelNumber The wheel number for the row.
- * @param rowLength   The nof columns in each row.
- * @param endRowp
- */
-static void
-cpmInsert (struct b_tonegen*  t /* XXX terminalMix */,
-           const ListElement* lep,
-           unsigned char      cpmBus[NOF_WHEELS + 1][NOF_BUSES],
-           float              cpmGain[NOF_WHEELS][NOF_BUSES],
-           short              wheelNumber[NOF_WHEELS + 1],
-           short              rowLength[NOF_WHEELS],
-           int*               endRowp)
+/** Return the current gain of a compiled contribution path. */
+static float
+leakagePathGain (const struct b_tonegen* t, const ListElement* lep)
 {
-	int           endRow   = *endRowp;
-	int           terminal = LE_TERMINAL_OF (lep);
-	unsigned char bus      = (unsigned char)LE_BUSNUMBER_OF (lep);
-	int           r;
-	int           c;
-	int           b;
-	ListElement*  tlep;
+	double gain = LE_BASE_LEVEL_OF (lep);
+	unsigned int mask = LE_LEAKAGE_MASK_OF (lep);
 
-	for (tlep = t->terminalMix[terminal]; tlep != NULL; tlep = tlep->next) {
-		float gain = LE_WHEEL_LEVEL_OF (tlep) * LE_LEVEL_OF (lep);
-		short wnr  = LE_WHEEL_NUMBER_OF (tlep);
+	if (mask & LEAKAGE_COMPARTMENT_MAIN)
+		gain *= 1.0 - t->leakageCurrent[0];
+	if (mask & LEAKAGE_COMPARTMENT_CROSSTALK)
+		gain *= t->leakageCurrent[0];
+	if (mask & LEAKAGE_TRANSFORMER)
+		gain *= t->leakageCurrent[1];
+	if (mask & LEAKAGE_TERMINAL_STRIP)
+		gain *= t->leakageCurrent[2];
+	if (mask & LEAKAGE_WIRING)
+		gain *= t->leakageCurrent[3];
 
-		if (gain == 0.0)
-			continue;
-
-		/* Search for the wheel's row */
-
-		wheelNumber[endRow] = wnr; /* put the wanted wheel in the next free row */
-		for (r = 0; wheelNumber[r] != wnr; r++)
-			;                 /* find the row where it is */
-		if (r == endRow) {        /* if this is a new wheel */
-			rowLength[r] = 0; /* initialise the column count */
-			endRow += 1;      /* and increment the row count */
-		}
-
-		/* Search for bus column */
-
-		c            = rowLength[r]; /* c = first unused column */
-		cpmBus[r][c] = bus;          /* put bus nr in next free column */
-		for (b = 0; cpmBus[r][b] != bus; b++)
-			;                     /* b finds the column */
-		if (b == c) {                 /* if this is a new bus number ... */
-			rowLength[r] += 1;    /* ... add a column to this row */
-			cpmGain[r][b] = gain; /* and set gain */
-		} else {
-			cpmGain[r][b] += gain; /* else add gain */
-		}
-	}
-
-	*endRowp = endRow;
+	if (gain <= 0.0)
+		return 0.0f;
+	if (gain < t->contributionMinLevel)
+		gain = t->contributionMinLevel;
+	return (float)gain;
 }
 
 /**
- * This function assembles the information in the configuration lists to
- * the play matrix, a data structure used by the runtime sound production
- * code. The play matrix encodes for each key, the wheels that are heard
- * on each bus, and the level with which they reach it.
- *
- * This function also contains the transition from configuration list elements
- * to runtime list elements.
+ * Resolve one terminal/key path directly into the runtime contribution list.
+ * Entries with different leakage masks stay separate: they must be able to
+ * follow different controls later, even when they currently land on the same
+ * wheel and bus.
  */
+static void
+cpmInsert (struct b_tonegen* t, int key, const ListElement* lep)
+{
+	int terminal = LE_TERMINAL_OF (lep);
+	unsigned char bus = (unsigned char)LE_BUSNUMBER_OF (lep);
+	ListElement* tlep;
+
+	for (tlep = t->terminalMix[terminal]; tlep != NULL; tlep = tlep->next) {
+		float gain = LE_WHEEL_LEVEL_OF (tlep) * LE_LEVEL_OF (lep);
+		float base = LE_BASE_LEVEL_OF (tlep) * LE_BASE_LEVEL_OF (lep);
+		unsigned int mask = LE_LEAKAGE_MASK_OF (tlep) | LE_LEAKAGE_MASK_OF (lep);
+		ListElement* rep;
+		ListElement** p;
+
+		/* Dynamic paths are retained even when their current control is zero;
+		 * otherwise moving a control from zero could not bring them back. */
+		if (base <= 0.0f || (mask == 0 && gain < t->contributionFloorLevel))
+			continue;
+
+		for (rep = t->keyContrib[key]; rep != NULL; rep = rep->next) {
+			if (LE_WHEEL_NUMBER_OF (rep) == LE_WHEEL_NUMBER_OF (tlep) &&
+			    LE_BUSNUMBER_OF (rep) == bus &&
+			    LE_LEAKAGE_MASK_OF (rep) == mask) {
+				LE_BASE_LEVEL_OF (rep) += base;
+				LE_LEVEL_OF (rep) = leakagePathGain (t, rep);
+				break;
+			}
+		}
+		if (rep != NULL)
+			continue;
+
+		rep = newRuntimeListElement (t);
+		LE_WHEEL_NUMBER_OF (rep) = LE_WHEEL_NUMBER_OF (tlep);
+		LE_BUSNUMBER_OF (rep) = bus;
+		LE_BASE_LEVEL_OF (rep) = base;
+		LE_LEAKAGE_MASK_OF (rep) = mask;
+		LE_LEVEL_OF (rep) = leakagePathGain (t, rep);
+
+		/* Insertion sort, first on wheel, then bus, then leakage class. */
+		for (p = &(t->keyContrib[key]); *p != NULL; p = &((*p)->next)) {
+			if (LE_WHEEL_NUMBER_OF (rep) < LE_WHEEL_NUMBER_OF (*p))
+				break;
+			if (LE_WHEEL_NUMBER_OF (rep) == LE_WHEEL_NUMBER_OF (*p)) {
+				if (LE_BUSNUMBER_OF (rep) < LE_BUSNUMBER_OF (*p))
+					break;
+				if (LE_BUSNUMBER_OF (rep) == LE_BUSNUMBER_OF (*p) &&
+				    LE_LEAKAGE_MASK_OF (rep) < LE_LEAKAGE_MASK_OF (*p))
+					break;
+			}
+		}
+		rep->next = *p;
+		*p = rep;
+	}
+}
+
+/** Assemble configuration lists into the runtime play matrix. */
 static void
 compilePlayMatrix (struct b_tonegen* t)
 {
-	unsigned char cpmBus[NOF_WHEELS + 1][NOF_BUSES];
-	float         cpmGain[NOF_WHEELS][NOF_BUSES];
+	int k;
 
-	short wheelNumber[NOF_WHEELS + 1]; /* For blind tail-insertion */
-	short rowLength[NOF_WHEELS];
-	int   endRow;
-	int   k;
-	int   w;
-	int   sortMode = 0;
-
-	/* For each playing key */
 	for (k = 0; k < MAX_KEYS; k++) {
 		ListElement* lep;
-		/* Skip unused keys (between manuals) */
+		/* Skip unused keys (between manuals). */
 		if ((60 < k) && (k < 64))
 			continue;
 		if ((124 < k) && (k < 128))
 			continue;
-		/* Reset the accumulation matrix */
-		endRow = 0;
-		/* Put in key taper information (info from the wiring model) */
-		for (lep = t->keyTaper[k]; lep != NULL; lep = lep->next) {
-			cpmInsert (t, lep, cpmBus, cpmGain, wheelNumber, rowLength, &endRow);
-		}
-#if 1 /* Disabled while debugging */
-		/* Put in crosstalk information (info from the crosstalk model) */
-		for (lep = t->keyCrosstalk[k]; lep != NULL; lep = lep->next) {
-			cpmInsert (t, lep, cpmBus, cpmGain, wheelNumber, rowLength, &endRow);
-		}
-#endif
-		/* Read the matrix and generate a list entry in the keyContrib table. */
-		for (w = 0; w < endRow; w++) {
-			int c;
-			for (c = 0; c < rowLength[w]; c++) {
-#if 0
-	/* Original code 22-sep-2004/FK */
-	ListElement * rep = newRuntimeListElement (t);
-	LE_WHEEL_NUMBER_OF(rep) = wheelNumber[w];
-	LE_BUSNUMBER_OF(rep) = cpmBus[w][c];
-	LE_LEVEL_OF(rep) = cpmGain[w][c];
-	ListElement ** P;
-#else
-				/* Test code 22-sep-2004/FK */
-				ListElement** P;
-				ListElement*  rep;
-				if (cpmGain[w][c] < t->contributionFloorLevel)
-					continue;
-				rep                      = newRuntimeListElement (t);
-				LE_WHEEL_NUMBER_OF (rep) = wheelNumber[w];
-				LE_BUSNUMBER_OF (rep)    = cpmBus[w][c];
-				LE_LEVEL_OF (rep)        = cpmGain[w][c];
-
-				if (LE_LEVEL_OF (rep) < t->contributionMinLevel) {
-					LE_LEVEL_OF (rep) = t->contributionMinLevel;
-				}
-
-#endif
-
-				/* Insertion sort, first on wheel then on bus. */
-
-				for (P = &(t->keyContrib[k]); (*P) != NULL; P = &((*P)->next)) {
-					if (sortMode == 0) {
-						if (LE_WHEEL_NUMBER_OF (rep) < LE_WHEEL_NUMBER_OF (*P))
-							break;
-						if (LE_WHEEL_NUMBER_OF (rep) == LE_WHEEL_NUMBER_OF (*P)) {
-							if (LE_BUSNUMBER_OF (rep) < LE_BUSNUMBER_OF (*P)) {
-								break;
-							}
-						}
-					}
-				} /* for insertion sort */
-				rep->next = *P;
-				*P        = rep;
-
-			} /* for each column */
-		}         /* for each row */
-	}                 /* for each key */
-#if 0                     /* DEBUG */
-  for (k = 0; k < MAX_KEYS; k++) {
-    if (t->keyContrib[k] != NULL) {
-      t->keyContrib[k]->next = NULL;
-    }
-  }
-#endif
+		for (lep = t->keyTaper[k]; lep != NULL; lep = lep->next)
+			cpmInsert (t, k, lep);
+		for (lep = t->keyCrosstalk[k]; lep != NULL; lep = lep->next)
+			cpmInsert (t, k, lep);
+	}
 }
 
 /**
@@ -2816,6 +2870,7 @@ oscConfig (struct b_tonegen* t, ConfigContext* cfg)
 					ListElement* lep         = newConfigListElement (t);
 					LE_WHEEL_NUMBER_OF (lep) = (short)w;
 					LE_WHEEL_LEVEL_OF (lep)  = (float)v;
+					LE_BASE_LEVEL_OF (lep)   = (float)v;
 					appendListElement (&(t->terminalMix[n]), lep);
 				} else {
 					configDoubleUnparsable (cfg);
@@ -2842,6 +2897,7 @@ oscConfig (struct b_tonegen* t, ConfigContext* cfg)
 							LE_TERMINAL_OF (lep)  = w;
 							LE_BUSNUMBER_OF (lep) = b;
 							LE_TAPER_OF (lep)     = (float)v;
+							LE_BASE_LEVEL_OF (lep) = (float)v;
 							appendListElement (&t->keyTaper[k], lep);
 						} else {
 							configDoubleUnparsable (cfg);
@@ -2877,6 +2933,7 @@ oscConfig (struct b_tonegen* t, ConfigContext* cfg)
 								LE_TERMINAL_OF (lep)  = w;
 								LE_BUSNUMBER_OF (lep) = b;
 								LE_LEVEL_OF (lep)     = v;
+								LE_BASE_LEVEL_OF (lep) = (float)v;
 								appendListElement (&(t->keyCrosstalk[k]), lep);
 							} else {
 								sprintf (buf, "Terminal numbers must be 1--%d", NOF_WHEELS);
@@ -3425,6 +3482,14 @@ initToneGenerator (struct b_tonegen* t, void* m)
 		t->envAtkClkMaxLength = BUFFER_SIZE_SAMPLES;
 	}
 
+	/* The default* fields are populated by the host before initialization.
+	 * Start the runtime smoothers at those values so the first compiled matrix
+	 * is identical to the legacy matrix. */
+	t->leakageCurrent[0] = t->defaultCompartmentCrosstalk;
+	t->leakageCurrent[1] = t->defaultTransformerCrosstalk;
+	t->leakageCurrent[2] = t->defaultTerminalStripCrosstalk;
+	t->leakageCurrent[3] = t->defaultWiringCrosstalk;
+
 	applyDefaultConfiguration (t);
 
 #if DEBUG_TONEGEN_OSC
@@ -3734,6 +3799,8 @@ oscGenerateFragment (struct b_tonegen* t, float* buf, size_t lengthSamples)
 		if (MSG_GET_MSG (msg) == MSG_MKEYON) {
 			keyNumber = MSG_GET_PRM (msg);
 			for (lep = t->keyContrib[keyNumber]; lep != NULL; lep = lep->next) {
+				if (LE_LEVEL_OF (lep) <= 0.0f)
+					continue;
 				int wheelNumber = LE_WHEEL_NUMBER_OF (lep);
 				osp             = &(t->oscillators[wheelNumber]);
 
@@ -3757,6 +3824,8 @@ oscGenerateFragment (struct b_tonegen* t, float* buf, size_t lengthSamples)
 		} else if (MSG_GET_MSG (msg) == MSG_MKEYOFF) {
 			keyNumber = MSG_GET_PRM (msg);
 			for (lep = t->keyContrib[keyNumber]; lep != NULL; lep = lep->next) {
+				if (LE_LEVEL_OF (lep) <= 0.0f)
+					continue;
 				int wheelNumber = LE_WHEEL_NUMBER_OF (lep);
 				osp             = &(t->oscillators[wheelNumber]);
 
@@ -3777,6 +3846,11 @@ oscGenerateFragment (struct b_tonegen* t, float* buf, size_t lengthSamples)
 			assert (0);
 		}
 	} /* while message queue reader */
+
+	/* Apply smoothed leakage changes after key messages. This ordering keeps
+	 * note-on/off accounting based on the previous level and then adjusts only
+	 * the keys that remain active. */
+	prepare_live_leakage (t, lengthSamples);
 
 	/* ****************************************************************
 	 *     A C T I V A T E D   L I S T
