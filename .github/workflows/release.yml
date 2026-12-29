@@ -18,11 +18,11 @@ jobs:
   vst:
     permissions:
       contents: write
-    uses: open-mpc/mpc-vst-plugins/.github/workflows/vst-release.yml@9e7c0010789d8728f1f6fe3e96d2098a530080a7
+    uses: open-mpc/mpc-vst-plugins/.github/workflows/vst-release.yml@f69143e3d64e1c068ddd41d76bf63bda6e2bea8b
     with:
       tag: v${{ inputs.version }}
       version: ${{ inputs.version }}
-      tools_ref: 9e7c0010789d8728f1f6fe3e96d2098a530080a7
+      tools_ref: f69143e3d64e1c068ddd41d76bf63bda6e2bea8b
       vst_dir: .
       build: |
         sudo apt-get update -qq

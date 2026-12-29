@@ -126,7 +126,7 @@ both repositories, check out the tested porting-kit revision, then point
 
 ```sh
 git clone https://github.com/open-mpc/mpc-vst-plugins.git
-git -C mpc-vst-plugins checkout 9e7c0010789d8728f1f6fe3e96d2098a530080a7
+git -C mpc-vst-plugins checkout f69143e3d64e1c068ddd41d76bf63bda6e2bea8b
 git clone https://github.com/SamplingHigh/mpc-vst-setbfree.git
 cd mpc-vst-setbfree
 MPC_VST=../mpc-vst-plugins ./test.sh
