@@ -36,8 +36,25 @@ the Gen2 binary for experimental distribution only. Add a Gen2 device record
 to `tested.json` after testing on physical hardware.
 
 For 0.5.0 the AArch64 zip was added separately to the published tag. The
-original SDK zip is ARMv7 only. To reproduce the Gen2 build from the tag,
-use the build scripts on main with the pinned SDK and the 0.5.0 DSP sources.
+original SDK zip is ARMv7 only. To reproduce the separate Gen2 build, start
+with a fresh clone and use the exact build scripts from commit `a7d9013`:
+
+```sh
+git switch --detach v0.5.0
+git restore --source=a7d9013 -- build-cross.sh build-zig.sh vst.json
+```
+
+Run the Zig build below with the pinned porting kit. It produces
+`build/setbfree.so` (ARMv7) and `build/aarch64/setbfree.so` (Gen2).
+For published v0.5.0, keep the ARMv7 and SDK assets intact. The catalog
+detects `SetBfree-Organ-0.5.0-mpc-aarch64.zip` beside the ARMv7 asset.
+Verify that both manifests have the same version, plugin ID and UID.
+
+For Gen2, load the packaged binary in an AArch64 VST host under QEMU and
+check MIDI, audio output, drawbar recall, bank wrap and scan endpoints.
+Record the emulated result in the release notes. The generic installer
+template includes a Live III test claim. Review that wording separately
+from the plugin's own hardware results before publishing.
 
 ## Reproduce locally
 

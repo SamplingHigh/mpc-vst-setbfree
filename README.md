@@ -93,13 +93,16 @@ Download the package for the device from the GitHub release and follow its
 included `INSTALL.md`:
 
 - [`SetBfree-Organ-0.5.0-mpc-aarch64.zip`](https://github.com/SamplingHigh/mpc-vst-setbfree/releases/download/v0.5.0/SetBfree-Organ-0.5.0-mpc-aarch64.zip):
-  experimental **Gen2** build for MPC OS 3.x. Follow the enclosed `INSTALL.md`.
+  experimental **Gen2** build for 64-bit MPC hardware. Open MPC lists this
+  installer for MPC OS 3.10 or earlier. Follow the enclosed `INSTALL.md` and
+  choose the Synths folder configured on your device. The installer uses SSH
+  with root access and stops MPC, so save your project first.
   The ARM64 host test under QEMU covers MIDI, audio rendering, registration
   recall and wavetable navigation. Touch, Q-Links and real-time performance
   still need a physical Gen2 check.
-- `SetBfree-Organ-0.5.0-mpc-armv7.zip`: scripted installer for Force and
+- [`SetBfree-Organ-0.5.0-mpc-armv7.zip`](https://github.com/SamplingHigh/mpc-vst-setbfree/releases/download/v0.5.0/SetBfree-Organ-0.5.0-mpc-armv7.zip): scripted installer for Force and
   first-generation MPCs;
-- `SetBfree-Organ-0.5.0-mpc-sdk.zip`: MPC OS 3.10.1 folder format for Force
+- [`SetBfree-Organ-0.5.0-mpc-sdk.zip`](https://github.com/SamplingHigh/mpc-vst-setbfree/releases/download/v0.5.0/SetBfree-Organ-0.5.0-mpc-sdk.zip): MPC OS 3.10.1 folder format for Force
   and first-generation MPCs. Unzip it and copy the plugin folder into a drive's
   `VST2 Plugins` directory.
 
@@ -108,6 +111,11 @@ ARMv7 installer also supports the earlier `Synths` layout and restarts the MPC
 application. Release 0.5.0 preserves the plugin UID and the existing parameter
 indices. New controls are appended. Back up projects before upgrading.
 The original 0.5.0 SDK zip contains the 32-bit plugin only.
+
+**Gen2 test status:** The Live III test mentioned in the generic installer
+instructions refers to the installation method. SetBfree Organ 0.5.0 itself
+has only been tested under QEMU on AArch64. See the [release guide](RELEASING.md)
+for the build and verification steps.
 
 ## Build and test
 
