@@ -48,6 +48,13 @@ architectures with the porting kit's catalog checker. A QEMU test qualifies
 the Gen2 binary for experimental distribution only. Add a Gen2 device record
 to `tested.json` after testing on physical hardware.
 
+## 0.5.2 realtime leakage release
+
+The Force Gen1 benchmark for this release is `WARN`, with a Q-Link-sweep p99
+of 32.1% and a worst block of 47.6%. The catalog maps this result to its
+medium CPU label. The release includes the realtime leakage ramps and the
+shared tonewheel-cycle optimization.
+
 ## 0.5.1 packaging-only release
 
 Use the verified 0.5.0 ARMv7 and AArch64 installer zips as inputs. For each

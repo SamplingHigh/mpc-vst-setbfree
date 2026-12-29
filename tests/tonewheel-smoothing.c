@@ -6,6 +6,7 @@
  * held oscillator and deliberately discontinuous control targets. */
 int main(void) {
     struct b_tonegen* t = calloc(1,sizeof(*t));
+    init_cycle_basis(t);
     struct _oscillator* o = &t->oscillators[1];
     float buffers[12][256] = {{0}};
     o->wave = buffers[0];

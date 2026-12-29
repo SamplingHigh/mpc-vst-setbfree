@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Pack the published AKWF cycles for an MPC build. Run from the port root."""
 import json
+import math
 import os
 import struct
 import wave
@@ -62,10 +63,20 @@ def encode(samples):
     return pcm.pack(*(max(-32768, min(32767, round(x * 32768))) for x in samples))
 
 # Replace the previous file only once every frame has been validated.
+profiles = []
+basis = [[trig(2 * math.pi * h * j / size) for j in range(size)]
+         for h in range(1, 6) for trig in (math.cos, math.sin)]
 with (out / "tonewheel.bin.tmp").open("wb") as stream:
     for frames in groups:
         for path in frames:
-            stream.write(encode(cycle(path)))
+            data = encode(cycle(path))
+            stream.write(data)
+            samples = pcm.unpack(data)
+            # Raw projections are linear in the scan position. Normalize
+            # only after blending so phase cancellation is preserved.
+            coeffs = [sum(x * y for x, y in zip(samples, row)) / (size * 16384)
+                      for row in basis]
+            profiles.append("    {" + ", ".join(f"{v:.16e}" for v in coeffs) + "},")
         offsets.append(offsets[-1] + len(frames))
 (out / "tonewheel.bin.tmp").replace(out / "tonewheel.bin")
 stamp.write_text(f"""
@@ -73,6 +84,9 @@ stamp.write_text(f"""
 #define TW_TABLES {len(groups)}
 static const unsigned tw_first[] = {{{', '.join(map(str,offsets))}}};
 extern const int16_t tw_pcm[{offsets[-1]}][TW_LENGTH];
+static const double tw_profile[][10] = {{
+{chr(10).join(profiles)}
+}};
 __asm__(".pushsection .rodata\\n.balign 16\\n.hidden tw_pcm\\ntw_pcm:\\n"
         ".incbin \\"build/tonewheel.bin\\"\\n.popsection\\n");
 """)

@@ -34,5 +34,11 @@
     "device": "Akai Force",
     "firmware": "3.11.0.12",
     "date": "2026-12-29"
+  },
+  {
+    "version": "0.5.2",
+    "device": "Akai Force",
+    "firmware": "3.11.0.12",
+    "date": "2026-12-29"
   }
 ]

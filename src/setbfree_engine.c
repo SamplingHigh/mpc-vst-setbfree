@@ -229,6 +229,7 @@ typedef struct {
     int tw_dirty;
     int scope_dirty, scope_cursor, scope_delay;
     uint8_t scope[SCOPE_WIDTH], scope_changed[SCOPE_WIDTH];
+    double scope_sine[SCOPE_WIDTH];
     double developer_harmonics[5];
     double developer_wave_shape;
     int developer_fundamental_wave;
@@ -405,10 +406,7 @@ static void apply_param(organ_t *o, int i) {
             i - P_COMPARTMENT_CROSSTALK, o->value[i]);
         return;
     case P_TONE_GENERATOR_MODEL:
-        /* The tonewheel allocation and foldback tables are created during
-         * initToneGenerator(). Coalesce selector/Q-Link motion into one
-         * rebuild, just like the startup-only crosstalk matrix controls. */
-        o->rebuild_delay = 8;
+        selectToneGeneratorModel(o->core.synth, clampi((int)lround(o->value[i]), 0, 2));
         return;
     case P_HORN_SLOW_SPEED:
         o->core.whirl->hornRPMslow = (float)o->value[i];
@@ -537,11 +535,16 @@ static int init_core(organ_t *o, b_instance *core) {
     core->synth->defaultWiringCrosstalk = o->value[P_WIRING_CROSSTALK];
     for (int h = 0; h < 12; ++h)
         core->synth->wheel_Harmonics[h] = h < 5 ? o->developer_harmonics[h] : 0.0;
-    setToneGeneratorModel(core->synth,
-        clampi((int)lround(o->value[P_TONE_GENERATOR_MODEL]), 0, 2));
+    setToneGeneratorModel(core->synth, TG_91FB12);
     initControllerTable(core->midicfg);
     midiPrimeControllerMapping(core->midicfg);
     initToneGenerator(core->synth, core->midicfg);
+    if (!prepareToneGeneratorModels(core->synth)) {
+        free_core(core);
+        return 0;
+    }
+    selectToneGeneratorModel(core->synth,
+        clampi((int)lround(o->value[P_TONE_GENERATOR_MODEL]), 0, 2));
     setWaveHarmonicsImmediate(core->synth, o->developer_harmonics);
 #ifdef TW_LENGTH
     core->synth->fundamentalMix = core->synth->fundamentalMixTarget =
@@ -712,6 +715,8 @@ static void *organ_create(const char *data_dir) {
     (void)data_dir;
     organ_t *o = (organ_t *)calloc(1, sizeof(*o));
     if (!o) return NULL;
+    for (int j = 0; j < SCOPE_WIDTH; ++j)
+        o->scope_sine[j] = sin(2.0 * M_PI * j / SCOPE_WIDTH);
     for (int i = 0; i < PARAM_COUNT; ++i) o->value[i] = defs[i].def;
     reset_upper_memory(o);
     reset_lower_memory(o);
@@ -857,7 +862,8 @@ static void set_one(organ_t *o, const char *key, const char *text) {
     else if (defs[i].scale == SCALE_VIBRATO) v = clampi((int)lround(v), 0, 6);
     else if (defs[i].scale == SCALE_ROTARY) v = clampi((int)lround(v), 0, 2);
     else if (defs[i].scale == SCALE_SECONDS) v = clampd(v, 0.1, 10.0);
-    else if (defs[i].scale == SCALE_UNIT || defs[i].scale == SCALE_CROSSTALK) v = clampd(v, 0.0, 1.0);
+    else if (defs[i].scale == SCALE_UNIT) v = clampd(v, 0.0, 1.0);
+    else if (defs[i].scale == SCALE_CROSSTALK) v = clampd(v, 0.0, 0.5);
     else if (defs[i].scale == SCALE_SOFT_LEVEL) v = clampd(v, 0.0, 0.89125);
     else if (defs[i].scale == SCALE_PERC_GAIN) v = clampd(v, 0.0, 22.0);
     else if (defs[i].scale == SCALE_MANUAL_VIBRATO) v = clampi((int)lround(v), 0, 6);
@@ -1133,12 +1139,22 @@ static void update_tonewheel(organ_t *o) {
     double pos = o->value[P_SCAN] * (last - first) / 100.0;
     unsigned a = first + (unsigned)pos, b = a < last ? a + 1 : a;
     float frac = pos - (a - first);
-    float cycle[TW_LENGTH];
+    struct b_tonegen *synth = o->core.synth;
     for (int j = 0; j < TW_LENGTH; ++j) {
         float x = tw_pcm[a][j];
-        cycle[j] = (x + frac * (tw_pcm[b][j] - x)) / 32768.0f;
+        synth->externalTarget[j] = (x + frac * (tw_pcm[b][j] - x)) / 32768.0f;
     }
-    setFundamentalWaveExternal(o->core.synth, cycle, TW_LENGTH);
+    double profile[10];
+    for (int j = 0; j < 10; ++j)
+        profile[j] = tw_profile[a][j] + frac * (tw_profile[b][j] - tw_profile[a][j]);
+    double fundamental = hypot(profile[0], profile[1]);
+    for (int h = 1; h < 5; ++h) {
+        double c = profile[2*h], s = profile[2*h+1];
+        double scale = fundamental < 1e-6 ? 0 : 1.0 / fmax(fundamental, hypot(c, s) * 0.25);
+        synth->waveHarmonicCosTarget[h] = (float)(c * scale);
+        synth->waveHarmonicSinTarget[h] = (float)(s * scale);
+    }
+    synth->fundamentalWaveBank = -2;
     o->tw_dirty = 0;
 }
 #endif
@@ -1158,8 +1174,7 @@ static void refresh_scope(organ_t *o) {
             hypot(sin_component, cos_component);
     }
     for (int j = 0; j < SCOPE_WIDTH; ++j) {
-        double x = 2.0 * M_PI * j / SCOPE_WIDTH;
-        double y = sin(x);
+        double y = o->scope_sine[j];
 #ifdef TW_LENGTH
         if (mix > 0) {
             unsigned k = j * TW_LENGTH / SCOPE_WIDTH;
@@ -1172,7 +1187,8 @@ static void refresh_scope(organ_t *o) {
             double cos_component = mix *
                 o->core.synth->waveHarmonicCosTarget[h - 1];
             y += o->value[P_H2 + h - 2] *
-                (sin_component * sin(h * x) + cos_component * cos(h * x));
+                (sin_component * o->scope_sine[(h*j) % SCOPE_WIDTH] +
+                 cos_component * o->scope_sine[(h*j + SCOPE_WIDTH/4) % SCOPE_WIDTH]);
         }
         int row = clampi((int)lround(40.0 + 40.0 * y / sum), 0, 80);
         if (row != o->scope[j]) {

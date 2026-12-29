@@ -117,6 +117,7 @@
 
 /* Rendering flag bits */
 #define ORF_MODIFIED 0x0004
+#define ORF_LEAKAGE  0x0008
 #define ORF_ADDED    0x0002
 #define ORF_REMOVED  0x0001
 /* Composite flag bits */
@@ -476,6 +477,36 @@ appendListElement (ListElement** pple, ListElement* lep)
  * target for startup configuration values.
  */
 #ifndef _WIN32
+/* Share the full-band cycle between wheels whose first five harmonics
+ * fit below Nyquist. Two endpoints preserve smooth automation. */
+static void init_cycle_basis(struct b_tonegen* t) {
+    for (int h = 0; h < 5; ++h)
+        for (int k = 0; k < 2048; ++k) {
+            double phase = (2 * M_PI / 2048) * (h + 1) * k;
+            t->basisSin[h][k] = sin(phase);
+            t->basisCos[h][k] = cos(phase);
+        }
+    t->cycleReady = 0;
+}
+
+static void mix_cycle(struct b_tonegen* t, float* dst, const float* external,
+                      float mix, const double* harmonics, const float* sine,
+                      const float* cosine, double sum) {
+    float gain = sum > 1e-12 ? 1.0 / sum : 0;
+    float native = gain * harmonics[0] * (1 - mix);
+    float bank = gain * harmonics[0] * mix;
+    for (int k = 0; k < 2048; ++k)
+        dst[k] = native * t->basisSin[0][k] + bank * external[k];
+    for (int h = 1; h < 5; ++h) {
+        if (!harmonics[h]) continue;
+        float s = gain * harmonics[h] * (1 - mix + mix * sine[h]);
+        float c = gain * harmonics[h] * mix * cosine[h];
+        for (int k = 0; k < 2048; ++k)
+            dst[k] += s * t->basisSin[h][k] + c * t->basisCos[h][k];
+    }
+    dst[2048] = dst[0];
+}
+
 /* Chase control targets on the audio clock, then interpolate the two ends of
  * each block at sample resolution. Work scales with sounding wheels, not the
  * total length of every wheel's loop. */
@@ -494,33 +525,71 @@ static void prepare_live_wave(struct b_tonegen* t) {
         t->waveHarmonicSinCurrent[h] += chase *
             (t->waveHarmonicSinTarget[h] - t->waveHarmonicSinCurrent[h]);
     }
+    /* The changing part of the normalization is shared by all 91 wheels. */
+    t->previousPartialSum = fabs(t->previousHarmonics[0]);
+    t->currentPartialSum = fabs(t->waveHarmonicsCurrent[0]);
+    for (int h = 1; h < 5; ++h) {
+        double x = t->previousMix, y = t->fundamentalMix;
+        t->previousPartialSum += fabs(t->previousHarmonics[h]) *
+            hypot(x * t->previousWaveHarmonicCos[h], 1.0 - x + x * t->previousWaveHarmonicSin[h]);
+        t->currentPartialSum += fabs(t->waveHarmonicsCurrent[h]) *
+            hypot(y * t->waveHarmonicCosCurrent[h], 1.0 - y + y * t->waveHarmonicSinCurrent[h]);
+    }
     for (int k = 0; k < 2048; ++k) {
         t->externalPrevious[k] = t->externalFundamentalWave[k];
         t->externalFundamentalWave[k] += chase *
             (t->externalTarget[k] - t->externalFundamentalWave[k]);
     }
+    if (!t->cycleReady) {
+        mix_cycle(t, t->mixedCycle[t->cycleIndex], t->externalPrevious,
+                  t->previousMix, t->previousHarmonics, t->previousWaveHarmonicSin,
+                  t->previousWaveHarmonicCos, t->previousPartialSum);
+        t->cycleReady = 1;
+    }
+    t->cycleIndex ^= 1;
+    mix_cycle(t, t->mixedCycle[t->cycleIndex], t->externalFundamentalWave,
+              t->fundamentalMix, t->waveHarmonicsCurrent, t->waveHarmonicSinCurrent,
+              t->waveHarmonicCosCurrent, t->currentPartialSum);
 }
 
 static void render_live_wheel(struct b_tonegen* t, struct _oscillator* osp) {
-    double oldSum = 0, newSum = 0;
-    for (int h = 0; h < MAX_PARTIALS; ++h) {
-        double oldMix = h == 0 ? 1.0 : t->previousMix;
-        double newMix = h == 0 ? 1.0 : t->fundamentalMix;
-        double oldSin = h < 5 ? (h == 0 ? 1.0 : (1.0 - oldMix) +
-            oldMix * t->previousWaveHarmonicSin[h]) : 0;
-        double oldCos = h < 5 ? (h == 0 ? 0.0 : oldMix *
-            t->previousWaveHarmonicCos[h]) : 0;
-        double newSin = h < 5 ? (h == 0 ? 1.0 : (1.0 - newMix) +
-            newMix * t->waveHarmonicSinCurrent[h]) : 0;
-        double newCos = h < 5 ? (h == 0 ? 0.0 : newMix *
-            t->waveHarmonicCosCurrent[h]) : 0;
-        double oldComponent = hypot(oldCos, oldSin);
-        double newComponent = hypot(newCos, newSin);
-        oldSum += fabs(osp->fixedHarmonics[h]) +
-            (h < 5 ? fabs(t->previousHarmonics[h] * oldComponent) : 0);
-        newSum += fabs(osp->fixedHarmonics[h]) +
-            (h < 5 ? fabs(t->waveHarmonicsCurrent[h] * newComponent) : 0);
+    double fixedSum = 0;
+    for (int h = 0; h < MAX_PARTIALS; ++h)
+        fixedSum += fabs(osp->fixedHarmonics[h]);
+    if (fixedSum == 0 && osp->frequency * 5 < SampleRateD * .5) {
+        double step = osp->frequency * 2048 / SampleRateD;
+        size_t pos = osp->pos == osp->lengthSamples ? 0 : osp->pos;
+        if (osp->attenuation == 1 && t->previousMix == 0 && t->fundamentalMix == 0 &&
+            t->previousHarmonics[0] == 1 && t->waveHarmonicsCurrent[0] == 1 &&
+            t->previousPartialSum == 1 && t->currentPartialSum == 1) {
+            size_t n = osp->lengthSamples - pos;
+            if (n > BUFFER_SIZE_SAMPLES) n = BUFFER_SIZE_SAMPLES;
+            memcpy(osp->wave + pos, osp->harmonicWave[0] + pos, n * sizeof(float));
+            memcpy(osp->wave, osp->harmonicWave[0], (BUFFER_SIZE_SAMPLES - n) * sizeof(float));
+            size_t end = (pos + BUFFER_SIZE_SAMPLES) % osp->lengthSamples;
+            osp->cyclePhase = fmod(end * step, 2048.0);
+            return;
+        }
+        uint32_t phase = (uint32_t)(osp->cyclePhase * 2097152.0);
+        uint32_t inc = (uint32_t)(step * 2097152.0 + .5);
+        const float* current = t->mixedCycle[t->cycleIndex];
+        const float* previous = t->mixedCycle[1-t->cycleIndex];
+        float gain = osp->attenuation;
+        for (int j = 0; j < BUFFER_SIZE_SAMPLES; ++j) {
+            unsigned k = phase >> 21;
+            float frac = (phase & 2097151u) * (1.0f / 2097152.0f);
+            float a = previous[k] + frac * (previous[k+1] - previous[k]);
+            float b = current[k] + frac * (current[k+1] - current[k]);
+            osp->wave[pos] = gain * (a + (j * (1.0f / BUFFER_SIZE_SAMPLES)) * (b-a));
+            phase += inc;
+            if (++pos == osp->lengthSamples) pos = 0;
+        }
+        osp->cyclePhase += step * BUFFER_SIZE_SAMPLES;
+        osp->cyclePhase -= 2048 * floor(osp->cyclePhase / 2048);
+        return;
     }
+    double oldSum = fixedSum + t->previousPartialSum;
+    double newSum = fixedSum + t->currentPartialSum;
     float oldGain = oldSum > 1e-12 ? osp->attenuation / oldSum : 0;
     float newGain = newSum > 1e-12 ? osp->attenuation / newSum : 0;
     float coefficients[5], delta[5];
@@ -550,6 +619,10 @@ static void render_live_wheel(struct b_tonegen* t, struct _oscillator* osp) {
     double phase = osp->cyclePhase;
     double phaseStep = osp->frequency * 2048 / SampleRateD;
     size_t pos = osp->pos == osp->lengthSamples ? 0 : osp->pos;
+    int partials = 5;
+    while (partials > 1 && coefficients[partials-1] == 0 && delta[partials-1] == 0 &&
+           cosCoefficients[partials-1] == 0 && cosDelta[partials-1] == 0)
+        --partials;
     for (int j = 0; j < BUFFER_SIZE_SAMPLES; ++j) {
         int a = (int)phase, b = (a+1) & 2047;
         float frac = phase-a;
@@ -560,12 +633,14 @@ static void render_live_wheel(struct b_tonegen* t, struct _oscillator* osp) {
         float sine = osp->harmonicWave[0][pos];
         float base = sine + mix*(old + blend*(next-old) - sine);
         float y = osp->fixedWave[pos]*gain + coefficients[0]*base;
-        for (int h = 1; h < 5; ++h)
+        for (int h = 1; h < partials; ++h) {
             y += coefficients[h] * osp->harmonicWave[h][pos] +
                 cosCoefficients[h] * osp->harmonicCosWave[h][pos];
+            coefficients[h] += delta[h];
+            cosCoefficients[h] += cosDelta[h];
+        }
         osp->wave[pos] = y;
-        for (int h = 0; h < 5; ++h) coefficients[h] += delta[h];
-        for (int h = 0; h < 5; ++h) cosCoefficients[h] += cosDelta[h];
+        coefficients[0] += delta[0];
         gain += gainStep;
         mix += mixStep;
         blend += blendStep;
@@ -578,6 +653,18 @@ static void render_live_wheel(struct b_tonegen* t, struct _oscillator* osp) {
 #endif
 
 static float leakagePathGain (const struct b_tonegen* t, const ListElement* lep);
+static void updateLeakageScales (struct b_tonegen* t)
+{
+	for (unsigned mask = 0; mask < 32; ++mask) {
+		double scale = 1;
+		if (mask & LEAKAGE_COMPARTMENT_MAIN) scale *= 1 - t->leakageCurrent[0];
+		if (mask & LEAKAGE_COMPARTMENT_CROSSTALK) scale *= t->leakageCurrent[0];
+		if (mask & LEAKAGE_TRANSFORMER) scale *= t->leakageCurrent[1];
+		if (mask & LEAKAGE_TERMINAL_STRIP) scale *= t->leakageCurrent[2];
+		if (mask & LEAKAGE_WIRING) scale *= t->leakageCurrent[3];
+		t->leakageScale[mask] = scale;
+	}
+}
 
 /* Update the leakage controls on the audio clock. The play matrix is built
  * once, while each compiled contribution keeps a base gain and a leakage
@@ -587,15 +674,16 @@ static float leakagePathGain (const struct b_tonegen* t, const ListElement* lep)
 static void
 prepare_live_leakage (struct b_tonegen* t, size_t lengthSamples)
 {
-	const float chase = 1.0f - expf (-(float)lengthSamples /
-	                                (0.020f * SampleRateD));
 	double target[4] = {
 		t->defaultCompartmentCrosstalk,
 		t->defaultTransformerCrosstalk,
 		t->defaultTerminalStripCrosstalk,
 		t->defaultWiringCrosstalk
 	};
-	int changed = 0;
+	if (target[0] == t->leakageCurrent[0] && target[1] == t->leakageCurrent[1] &&
+	    target[2] == t->leakageCurrent[2] && target[3] == t->leakageCurrent[3])
+		return;
+	const float chase = 1.0f - expf (-(float)lengthSamples / (0.020f * SampleRateD));
 	int i;
 
 	for (i = 0; i < 4; ++i) {
@@ -604,13 +692,12 @@ prepare_live_leakage (struct b_tonegen* t, size_t lengthSamples)
 		if (fabs (target[i] - next) < 1e-9)
 			next = target[i];
 		t->leakageCurrent[i] = next;
-		if (fabs (next - old) > 1e-12)
-			changed = 1;
 	}
-	if (!changed)
-		return;
+	updateLeakageScales (t);
 
 	for (i = 0; i < MAX_KEYS; ++i) {
+		if (!t->activeKeys[i])
+			continue;
 		ListElement* lep;
 		for (lep = t->keyContrib[i]; lep != NULL; lep = lep->next) {
 			float old = LE_LEVEL_OF (lep);
@@ -619,38 +706,30 @@ prepare_live_leakage (struct b_tonegen* t, size_t lengthSamples)
 				continue;
 			next = leakagePathGain (t, lep);
 			LE_LEVEL_OF (lep) = next;
-			if (t->activeKeys[i] && next != old) {
+			if (next != old) {
 				int wheelNumber = LE_WHEEL_NUMBER_OF (lep);
 				struct _oscillator* osp = &(t->oscillators[wheelNumber]);
+				AOTElement* aop = &t->aot[wheelNumber];
+				int bus = LE_BUSNUMBER_OF (lep);
 				int oldAudible = old > 0.0f;
 				int newAudible = next > 0.0f;
-				if (!oldAudible && newAudible) {
-					if (t->aot[wheelNumber].refCount == 0) {
-						osp->rflags = OR_ADD;
-						if (osp->aclPos == -1) {
-							osp->aclPos = t->activeOscLEnd;
-							t->activeOscList[t->activeOscLEnd++] = wheelNumber;
-						}
-					} else {
-						osp->rflags |= ORF_MODIFIED;
-					}
-					t->aot[wheelNumber].busLevel[LE_BUSNUMBER_OF (lep)] += next;
-					t->aot[wheelNumber].keyCount[LE_BUSNUMBER_OF (lep)] += 1;
-					t->aot[wheelNumber].refCount += 1;
-				} else if (oldAudible && !newAudible) {
-					t->aot[wheelNumber].busLevel[LE_BUSNUMBER_OF (lep)] -= old;
-					t->aot[wheelNumber].keyCount[LE_BUSNUMBER_OF (lep)] -= 1;
-					t->aot[wheelNumber].refCount -= 1;
-					assert (0 <= t->aot[wheelNumber].refCount);
-					if (t->aot[wheelNumber].refCount == 0)
-						osp->rflags = OR_REM;
-					else
-						osp->rflags |= ORF_MODIFIED;
-				} else {
-					t->aot[wheelNumber].busLevel[LE_BUSNUMBER_OF (lep)] +=
-					    next - old;
-					osp->rflags |= ORF_MODIFIED;
+				if (osp->aclPos == -1) {
+					osp->aclPos = t->activeOscLEnd;
+					t->activeOscList[t->activeOscLEnd++] = wheelNumber;
 				}
+				aop->busLevel[bus] += next - old;
+				aop->keyCount[bus] += newAudible - oldAudible;
+				if (!aop->keyCount[bus])
+					aop->busLevel[bus] = 0;
+				aop->refCount += newAudible - oldAudible;
+				assert (aop->refCount >= 0);
+				/* Keep the key-click envelope for actual key events only. */
+				if (!osp->rflags || (osp->rflags & ORF_LEAKAGE))
+					osp->rflags = ORF_LEAKAGE | ORF_MODIFIED;
+				else if (aop->refCount)
+					osp->rflags = OR_ADD;
+				if (!aop->refCount)
+					osp->rflags |= ORF_REMOVED;
 			}
 		}
 	}
@@ -721,8 +800,8 @@ setToneGeneratorCrosstalk (struct b_tonegen* t, int index, double value)
 		return;
 	if (value < 0.0)
 		value = 0.0;
-	if (1.0 < value)
-		value = 1.0;
+	if (0.5 < value)
+		value = 0.5;
 	switch (index) {
 		case 0: t->defaultCompartmentCrosstalk = value; break;
 		case 1: t->defaultTransformerCrosstalk = value; break;
@@ -1238,19 +1317,7 @@ applyDefaultConfiguration (struct b_tonegen* t)
 static float
 leakagePathGain (const struct b_tonegen* t, const ListElement* lep)
 {
-	double gain = LE_BASE_LEVEL_OF (lep);
-	unsigned int mask = LE_LEAKAGE_MASK_OF (lep);
-
-	if (mask & LEAKAGE_COMPARTMENT_MAIN)
-		gain *= 1.0 - t->leakageCurrent[0];
-	if (mask & LEAKAGE_COMPARTMENT_CROSSTALK)
-		gain *= t->leakageCurrent[0];
-	if (mask & LEAKAGE_TRANSFORMER)
-		gain *= t->leakageCurrent[1];
-	if (mask & LEAKAGE_TERMINAL_STRIP)
-		gain *= t->leakageCurrent[2];
-	if (mask & LEAKAGE_WIRING)
-		gain *= t->leakageCurrent[3];
+	double gain = LE_BASE_LEVEL_OF (lep) * t->leakageScale[LE_LEAKAGE_MASK_OF (lep)];
 
 	if (gain <= 0.0)
 		return 0.0f;
@@ -1325,6 +1392,7 @@ static void
 compilePlayMatrix (struct b_tonegen* t)
 {
 	int k;
+	updateLeakageScales (t);
 
 	for (k = 0; k < MAX_KEYS; k++) {
 		ListElement* lep;
@@ -1337,6 +1405,82 @@ compilePlayMatrix (struct b_tonegen* t)
 			cpmInsert (t, k, lep);
 		for (lep = t->keyCrosstalk[k]; lep != NULL; lep = lep->next)
 			cpmInsert (t, k, lep);
+	}
+}
+
+/* The plugin uses default wiring and flat EQ. Its 82-wheel generator has
+ * the same pitches as wheels 10..91 of the full bank. Compile the alternate
+ * contact maps at startup and keep a single set of running wheel phases. */
+int
+prepareToneGeneratorModels (struct b_tonegen* t)
+{
+	assert (t->tgVariant == TG_91FB12);
+	memcpy (t->modelContrib[TG_91FB12], t->keyContrib, sizeof t->keyContrib);
+	for (int model = TG_91FB00; model <= TG_82FB09; ++model) {
+		struct b_tonegen* map = allocTonegen ();
+		if (!map)
+			return 0;
+		map->tgVariant = model;
+		memcpy (map->leakageCurrent, t->leakageCurrent, sizeof t->leakageCurrent);
+		applyDefaultConfiguration (map);
+		map->leRuntime = t->leRuntime;
+		compilePlayMatrix (map);
+		t->leRuntime = map->leRuntime;
+		memcpy (t->modelContrib[model], map->keyContrib, sizeof map->keyContrib);
+		if (model == TG_82FB09) {
+			for (int k = 0; k < MAX_KEYS; ++k)
+				for (ListElement* p = map->keyContrib[k]; p; p = p->next)
+					LE_WHEEL_NUMBER_OF (p) += 9;
+		}
+		map->leRuntime = NULL;
+		freeToneGenerator (map);
+	}
+	t->pendingVariant = t->tgVariant;
+	return 1;
+}
+
+void
+selectToneGeneratorModel (struct b_tonegen* t, int variant)
+{
+	if (variant >= TG_91FB00 && variant <= TG_91FB12 && t->modelContrib[variant][0])
+		t->pendingVariant = variant;
+}
+
+/* Consume queued key events on the old map first. Keep the previous mix
+ * for the ramp and re-sum only the contacts of keys still down. */
+static void
+switchPlayMatrix (struct b_tonegen* t)
+{
+	if (t->pendingVariant == t->tgVariant || !t->modelContrib[t->pendingVariant][0])
+		return;
+	t->tgVariant = t->pendingVariant;
+	memcpy (t->keyContrib, t->modelContrib[t->tgVariant], sizeof t->keyContrib);
+	for (int i = 0; i < t->activeOscLEnd; ++i) {
+		int w = t->activeOscList[i];
+		AOTElement* a = &t->aot[w];
+		memset (a->busLevel, 0, sizeof a->busLevel);
+		memset (a->keyCount, 0, sizeof a->keyCount);
+		a->refCount = 0;
+		t->oscillators[w].rflags = ORF_LEAKAGE | OR_REM;
+	}
+	for (int k = 0; k < MAX_KEYS; ++k) {
+		if (!t->activeKeys[k]) continue;
+		for (ListElement* p = t->keyContrib[k]; p; p = p->next) {
+			int w = LE_WHEEL_NUMBER_OF (p);
+			int bus = LE_BUSNUMBER_OF (p);
+			AOTElement* a = &t->aot[w];
+			struct _oscillator* osc = &t->oscillators[w];
+			LE_LEVEL_OF (p) = leakagePathGain (t, p);
+			if (LE_LEVEL_OF (p) <= 0) continue;
+			if (osc->aclPos == -1) {
+				osc->aclPos = t->activeOscLEnd;
+				t->activeOscList[t->activeOscLEnd++] = w;
+			}
+			osc->rflags = ORF_LEAKAGE | ORF_MODIFIED;
+			a->busLevel[bus] += LE_LEVEL_OF (p);
+			++a->keyCount[bus];
+			++a->refCount;
+		}
 	}
 }
 
@@ -1732,6 +1876,7 @@ initOscillators (struct b_tonegen* t, int variant, double precision)
 	t->fundamentalMix = t->fundamentalMixTarget = 1.0f;
 	t->fundamentalWaveOctave = 0;
 #ifndef _WIN32
+	init_cycle_basis(t);
 	for (int k = 0; k < 2048; ++k)
 		t->externalFundamentalWave[k] = t->externalTarget[k] =
 			t->externalPrevious[k] = sin(2.0 * M_PI * k / 2048);
@@ -3512,6 +3657,8 @@ initToneGenerator (struct b_tonegen* t, void* m)
 #endif /* KEYCOMPRESSION */
 
 	initEnvelopes (t);
+	for (i = 0; i < BUFFER_SIZE_SAMPLES; ++i)
+		t->leakageRamp[i] = (float)i / BUFFER_SIZE_SAMPLES;
 
 	/* Initialise drawbar gain values */
 
@@ -3799,6 +3946,8 @@ oscGenerateFragment (struct b_tonegen* t, float* buf, size_t lengthSamples)
 		if (MSG_GET_MSG (msg) == MSG_MKEYON) {
 			keyNumber = MSG_GET_PRM (msg);
 			for (lep = t->keyContrib[keyNumber]; lep != NULL; lep = lep->next) {
+				/* Idle keys skip the smoother. Refresh them on first use. */
+				LE_LEVEL_OF (lep) = leakagePathGain (t, lep);
 				if (LE_LEVEL_OF (lep) <= 0.0f)
 					continue;
 				int wheelNumber = LE_WHEEL_NUMBER_OF (lep);
@@ -3830,7 +3979,8 @@ oscGenerateFragment (struct b_tonegen* t, float* buf, size_t lengthSamples)
 				osp             = &(t->oscillators[wheelNumber]);
 
 				t->aot[wheelNumber].busLevel[LE_BUSNUMBER_OF (lep)] -= LE_LEVEL_OF (lep);
-				t->aot[wheelNumber].keyCount[LE_BUSNUMBER_OF (lep)] -= 1;
+				if (--t->aot[wheelNumber].keyCount[LE_BUSNUMBER_OF (lep)] == 0)
+					t->aot[wheelNumber].busLevel[LE_BUSNUMBER_OF (lep)] = 0;
 				t->aot[wheelNumber].refCount -= 1;
 
 				assert (0 <= t->aot[wheelNumber].refCount);
@@ -3850,6 +4000,7 @@ oscGenerateFragment (struct b_tonegen* t, float* buf, size_t lengthSamples)
 	/* Apply smoothed leakage changes after key messages. This ordering keeps
 	 * note-on/off accounting based on the previous level and then adjusts only
 	 * the keys that remain active. */
+	switchPlayMatrix (t);
 	prepare_live_leakage (t, lengthSamples);
 
 	/* ****************************************************************
@@ -3879,7 +4030,8 @@ oscGenerateFragment (struct b_tonegen* t, float* buf, size_t lengthSamples)
 
 			/* All envelopes, both attack and release must traverse 0-1. */
 
-			t->coreWriter->env = t->releaseEnv[i & 7];
+			t->coreWriter->env = (osp->rflags & ORF_LEAKAGE) ?
+			    t->leakageRamp : t->releaseEnv[i & 7];
 
 			if (copyDone) {
 				t->coreWriter->opr = CR_ADDENV;
@@ -3895,6 +4047,7 @@ oscGenerateFragment (struct b_tonegen* t, float* buf, size_t lengthSamples)
 			t->coreWriter->vgain = aop->sumScanr;
 			/* Target gain is zero */
 			t->coreWriter->nsgain = t->coreWriter->npgain = t->coreWriter->nvgain = 0.0;
+			aop->sumSwell = aop->sumPercn = aop->sumScanr = 0.0f;
 
 			if (osp->lengthSamples < (osp->pos + BUFFER_SIZE_SAMPLES)) {
 				/* Need another instruction because of wrap */
@@ -3988,7 +4141,8 @@ oscGenerateFragment (struct b_tonegen* t, float* buf, size_t lengthSamples)
 			/* Emit instructions for oscillator */
 			if (osp->rflags & OR_ADD) {
 				/* Envelope attack instruction */
-				t->coreWriter->env = t->attackEnv[i & 7];
+				t->coreWriter->env = (osp->rflags & ORF_LEAKAGE) ?
+				    t->leakageRamp : t->attackEnv[i & 7];
 				/* Next gain values */
 				t->coreWriter->nsgain = aop->sumSwell;
 				t->coreWriter->npgain = aop->sumPercn;

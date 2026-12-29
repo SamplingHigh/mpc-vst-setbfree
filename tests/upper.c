@@ -40,6 +40,13 @@ int main(void) {
     api = mpc_engine();
     void *o = api->create(NULL), *b = api->create(NULL);
     assert(o && b);
+    const char *leakage[] = {"compartment_crosstalk", "transformer_crosstalk",
+                             "terminal_crosstalk", "wiring_crosstalk"};
+    for (int i = 0; i < 4; ++i) {
+        api->set_param(b, leakage[i], "1");
+        expect(b, leakage[i], "0.5");
+        api->set_param(b, leakage[i], i == 3 ? "0.01" : "0");
+    }
     const char *factory[] = {"800000000", "840000000", "888000000", "808808008",
                              "628548124", "888888888", "876543210", "012345678"};
     char slot[32], key[64], chunk[8192];

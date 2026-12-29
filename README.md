@@ -3,7 +3,7 @@
 A native VST2 port of the [setBfree](https://github.com/pantherb/setBfree)
 tonewheel organ engine for standalone Akai MPC devices and Force.
 It runs in MPC's plugin host and has a native touchscreen skin.
-Version 0.5.1 packages the Force (ARMv7) plugin and the experimental Gen2
+Version 0.5.2 packages the Force (ARMv7) plugin and the experimental Gen2
 build (AArch64) tested under QEMU. Physical Gen2 testing is pending.
 
 ![SetBfree Organ running on Akai Force](docs/images/setbfree-organ.png)
@@ -24,13 +24,18 @@ SetBfree Organ provides:
 - one-keyboard operation with optional upper/lower or upper/lower/pedal splits;
 - VST chunk state for project save and reload.
 
-## 0.5.1 packaging fix
+## 0.5.2 realtime leakage
+
+The four leakage controls now use smooth runtime gain ramps on held notes.
+Changing compartment, transformer, terminal or wiring leakage no longer
+rebuilds the tonewheel contact matrix or restarts held notes. The Force
+benchmark reports `WARN` with a Q-Link-sweep p99 of 32.1% and a worst block
+of 47.6%.
 
 The installers use the current Open MPC templates and declare `"format": "vst2"`
-in `plugin.json`. Both plugin binaries and touchscreen skins are identical to
-0.5.0. If that version is already working on your device, you can keep it.
+in `plugin.json`.
 
-## What's new in 0.5.0
+## Features introduced in 0.5.0
 
 ### Drawbar memories
 
@@ -89,16 +94,16 @@ channel. With split mode disabled, the whole keyboard drives the upper manual.
 The two split modes use setBfree's native channel-A key map. MIDI note ranges in
 the engine are upper/lower C2-C7 (36-96) and pedal C1-C3 (24-49).
 
-The four leakage/crosstalk settings are smoothed in the running tonewheel
-engine. They can therefore be adjusted while notes are held without rebuilding
-the organ core or briefly muting audio.
+All four leakage controls use smooth gain ramps on held notes. The three
+generator models share one bank of wheels and switch between precomputed
+contact maps, so changing the foldback also preserves held notes.
 
 ## Install
 
 Download the package for the device from the GitHub release and follow its
 included `INSTALL.md`:
 
-- [`SetBfree-Organ-0.5.1-mpc-aarch64.zip`](https://github.com/SamplingHigh/mpc-vst-setbfree/releases/download/v0.5.1/SetBfree-Organ-0.5.1-mpc-aarch64.zip):
+- [`SetBfree-Organ-0.5.2-mpc-aarch64.zip`](https://github.com/SamplingHigh/mpc-vst-setbfree/releases/download/v0.5.2/SetBfree-Organ-0.5.2-mpc-aarch64.zip):
   experimental **Gen2** build for 64-bit MPC hardware. Open MPC lists this
   installer for MPC OS 3.10 or earlier. Follow the enclosed `INSTALL.md` and
   choose the Synths folder configured on your device. The installer uses SSH
@@ -106,9 +111,9 @@ included `INSTALL.md`:
   The ARM64 host test under QEMU covers MIDI, audio rendering, registration
   recall and wavetable navigation. Touch, Q-Links and real-time performance
   still need a physical Gen2 check.
-- [`SetBfree-Organ-0.5.1-mpc-armv7.zip`](https://github.com/SamplingHigh/mpc-vst-setbfree/releases/download/v0.5.1/SetBfree-Organ-0.5.1-mpc-armv7.zip): scripted installer for Force and
+- [`SetBfree-Organ-0.5.2-mpc-armv7.zip`](https://github.com/SamplingHigh/mpc-vst-setbfree/releases/download/v0.5.2/SetBfree-Organ-0.5.2-mpc-armv7.zip): scripted installer for Force and
   first-generation MPCs;
-- [`SetBfree-Organ-0.5.1-mpc-sdk.zip`](https://github.com/SamplingHigh/mpc-vst-setbfree/releases/download/v0.5.1/SetBfree-Organ-0.5.1-mpc-sdk.zip): MPC OS 3.10.1 folder format for Force
+- [`SetBfree-Organ-0.5.2-mpc-sdk.zip`](https://github.com/SamplingHigh/mpc-vst-setbfree/releases/download/v0.5.2/SetBfree-Organ-0.5.2-mpc-sdk.zip): MPC OS 3.10.1 folder format for Force
   and first-generation MPCs. Unzip it and copy the plugin folder into a drive's
   `VST2 Plugins` directory.
 
@@ -116,7 +121,7 @@ The SDK-format package needs no root access on MPC OS 3.10.1. The scripted
 ARMv7 installer also supports the earlier `Synths` layout and restarts the MPC
 application. Release 0.5.0 preserves the plugin UID and the existing parameter
 indices. New controls are appended. Back up projects before upgrading.
-The 0.5.1 SDK zip contains the 32-bit plugin only.
+The 0.5.2 SDK zip contains the 32-bit plugin only.
 
 **Gen2 test status:** The Live III test mentioned in the generic installer
 instructions refers to the installation method. The Gen2 plugin binary

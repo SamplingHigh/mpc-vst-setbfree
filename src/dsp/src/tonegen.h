@@ -262,6 +262,7 @@ struct b_tonegen {
 
 	float attackEnv[9][BUFFER_SIZE_SAMPLES];  /**< Attack envelope buffer for 9 buses */
 	float releaseEnv[9][BUFFER_SIZE_SAMPLES]; /**< Release envelope buffer for 9 buses */
+	float leakageRamp[BUFFER_SIZE_SAMPLES];
 
 	int   envAttackModel;
 	int   envReleaseModel;
@@ -497,6 +498,7 @@ struct b_tonegen {
 	/* Smoothed runtime values corresponding to the four default leakage
 	 * controls. The default* fields above remain the targets. */
 	double leakageCurrent[4];
+	double leakageScale[32]; /* Product for each combination of path bits. */
 
 	/**
  * Signals weaker than this are not put on the contribution list.
@@ -534,6 +536,10 @@ struct b_tonegen {
 	double previousHarmonics[5];
 	float previousWaveHarmonicCos[5], previousWaveHarmonicSin[5];
 	float previousMix;
+	double previousPartialSum, currentPartialSum;
+	float basisSin[5][2048], basisCos[5][2048];
+	float mixedCycle[2][2049];
+	int cycleIndex, cycleReady;
 #endif
 
 	/**
@@ -571,6 +577,8 @@ struct b_tonegen {
  * as controlled by each key.
  */
 	ListElement* keyContrib[MAX_KEYS];
+	ListElement* modelContrib[3][MAX_KEYS];
+	int pendingVariant;
 
 	unsigned short removedList[NOF_WHEELS + 1];
 	float          swlBuffer[BUFFER_SIZE_SAMPLES];
@@ -597,6 +605,8 @@ struct b_tonegen {
 };
 
 extern void setToneGeneratorModel (struct b_tonegen* t, int variant);
+extern int prepareToneGeneratorModels (struct b_tonegen* t);
+extern void selectToneGeneratorModel (struct b_tonegen* t, int variant);
 extern void setWavePrecision (struct b_tonegen* t, double precision);
 extern void setTuning (struct b_tonegen* t, double refA_Hz);
 extern void setUpperManualGain (struct b_tonegen* t, double gain);
