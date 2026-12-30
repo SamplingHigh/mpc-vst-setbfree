@@ -252,10 +252,13 @@ initValues (struct b_tonegen* t)
 	t->msgQueueReader  = t->msgQueue;
 	t->msgQueueEnd     = &(t->msgQueue[MSGQSZ]);
 	t->envAttackModel  = ENV_CLICK;
-	t->envReleaseModel = ENV_LINEAR;
+	/* The port exposes release-click controls, so use the corresponding
+	 * envelope model instead of the upstream configuration-only default. */
+	t->envReleaseModel = ENV_CLICK;
 
 	t->envAttackClickLevel  = 0.50;
 	t->envReleaseClickLevel = 0.25;
+	atomic_store_explicit (&t->clickEnvelopeDirty, 0, memory_order_relaxed);
 
 	/* these are set later in initToneGenerator() */
 	t->envAtkClkMinLength = -1; /*  8 @ 22050 */
@@ -2599,6 +2602,7 @@ void
 setEnvAttackClickLevel (struct b_tonegen* t, double u)
 {
 	t->envAttackClickLevel = u;
+	atomic_store_explicit (&t->clickEnvelopeDirty, 1, memory_order_release);
 }
 
 static void
@@ -2619,6 +2623,7 @@ void
 setEnvAtkClkMinLength (struct b_tonegen* t, double u)
 {
 	setEnvAtkClkLength (&t->envAtkClkMinLength, u);
+	atomic_store_explicit (&t->clickEnvelopeDirty, 1, memory_order_release);
 }
 
 /**
@@ -2628,12 +2633,14 @@ void
 setEnvAtkClkMaxLength (struct b_tonegen* t, double u)
 {
 	setEnvAtkClkLength (&t->envAtkClkMaxLength, u);
+	atomic_store_explicit (&t->clickEnvelopeDirty, 1, memory_order_release);
 }
 
 void
 setEnvReleaseClickLevel (struct b_tonegen* t, double u)
 {
 	t->envReleaseClickLevel = u;
+	atomic_store_explicit (&t->clickEnvelopeDirty, 1, memory_order_release);
 }
 
 #ifdef KEYCOMPRESSION
@@ -3657,6 +3664,7 @@ initToneGenerator (struct b_tonegen* t, void* m)
 #endif /* KEYCOMPRESSION */
 
 	initEnvelopes (t);
+	atomic_store_explicit (&t->clickEnvelopeDirty, 0, memory_order_relaxed);
 	for (i = 0; i < BUFFER_SIZE_SAMPLES; ++i)
 		t->leakageRamp[i] = (float)i / BUFFER_SIZE_SAMPLES;
 
@@ -3916,6 +3924,13 @@ oscGenerateFragment (struct b_tonegen* t, float* buf, size_t lengthSamples)
 #define KEYCOMPCHASE()
 
 #endif /* KEYCOMPRESSION */
+
+	/* The MPC wrapper can change the key-click controls while the engine is
+	 * running. Refresh only the nine short envelope tables here; tonewheel
+	 * routing and active notes remain untouched. */
+	if (atomic_exchange_explicit (&t->clickEnvelopeDirty, 0, memory_order_acquire)) {
+		initEnvelopes (t);
+	}
 
 #ifdef _WIN32
 	if (advanceWaveShape (t) || advanceWaveHarmonics (t))

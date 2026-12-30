@@ -3,7 +3,7 @@
 A native VST2 port of the [setBfree](https://github.com/pantherb/setBfree)
 tonewheel organ engine for standalone Akai MPC devices and Force.
 It runs in MPC's plugin host and has a native touchscreen skin.
-Version 0.5.2 packages the Force (ARMv7) plugin and the experimental Gen2
+Version 0.5.3 packages the Force (ARMv7) plugin and the experimental Gen2
 build (AArch64) tested under QEMU. Physical Gen2 testing is pending.
 
 ![SetBfree Organ running on Akai Force](docs/images/setbfree-organ.png)
@@ -23,6 +23,18 @@ SetBfree Organ provides:
 - switchable sustain-pedal or Leslie-speed pedal operation;
 - one-keyboard operation with optional upper/lower or upper/lower/pedal splits;
 - VST chunk state for project save and reload.
+
+## 0.5.3 key-click and default consistency
+
+The four key-click controls now update the short attack/release envelope tables
+while the engine is running. Release click level now uses the click envelope
+model exposed by the port, so attack level, release level and click-length
+controls have an audible effect on newly played notes without rebuilding the
+tonewheel routing or interrupting held notes.
+
+The key-click envelope refresh flag is synchronized between the control and
+audio sides, and the pedal drawbar defaults are consistent across the VST and
+MPC module metadata.
 
 ## 0.5.2 realtime leakage
 

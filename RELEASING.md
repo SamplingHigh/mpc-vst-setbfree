@@ -48,6 +48,12 @@ architectures with the porting kit's catalog checker. A QEMU test qualifies
 the Gen2 binary for experimental distribution only. Add a Gen2 device record
 to `tested.json` after testing on physical hardware.
 
+## 0.5.3 key-click and metadata consistency release
+
+The release contains the runtime key-click envelope refresh and atomic control
+flag, plus the corrected pedal drawbar defaults in `module.json`. It keeps the
+0.5.2 realtime leakage behavior and benchmark result.
+
 ## 0.5.2 realtime leakage release
 
 The Force Gen1 benchmark for this release is `WARN`, with a Q-Link-sweep p99

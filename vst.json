@@ -2,7 +2,7 @@
   "name": "SetBfree Organ",
   "vendor": "SamplingHigh",
   "uid": "SbF1",
-  "version": 5002,
+  "version": 5003,
   "so": "setbfree.so",
   "targets": [
     "armv7",

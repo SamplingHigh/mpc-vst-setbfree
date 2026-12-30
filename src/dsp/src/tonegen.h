@@ -30,6 +30,7 @@
 
 #include "cfgParser.h"
 #include "vibrato.h"
+#include <stdatomic.h>
 
 #define TG_91FB00 0 /* 91 wheels no lower foldback */
 #define TG_82FB09 1 /* 82 wheels, 9 note lower folback */
@@ -268,6 +269,8 @@ struct b_tonegen {
 	int   envReleaseModel;
 	float envAttackClickLevel;
 	float envReleaseClickLevel;
+	/* Rebuild the short key-click envelope tables at the next audio block. */
+	_Atomic unsigned char clickEnvelopeDirty;
 
 	/** Minimum random length (in samples) of attack key click noise burst. */
 	int envAtkClkMinLength;
